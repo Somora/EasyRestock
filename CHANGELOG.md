@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Wait briefly for merchant geometry before displaying the panel, avoiding a temporary centered position with delayed merchant skins.
+
 ## 0.1.0 — interface refinements (development)
 
 - Opaque charcoal and teal merchant panel; compact height follows visible rows, with left/right screen-relative positioning.

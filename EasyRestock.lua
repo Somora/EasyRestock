@@ -112,6 +112,7 @@ if C_Timer and type(C_Timer.After)=="function" then
 end
 
 local engine,profile,frame,mode,shownPlan
+local pendingPanelVisit
 local page=1
 local ROWS, WIDTH=5,374
 local draft,dirty,updating=nil,false,false
@@ -249,6 +250,7 @@ local function saveDraft()
     return true
 end
 local function closePanel()
+    pendingPanelVisit=nil
     if dirty then notify("Unsaved targets discarded.") end
     draft=nil; dirty=false
     frame:Hide()
@@ -492,33 +494,48 @@ refresh=function()
     end
     updating=false
 end
-local function positionPanel()
-    if frame.userMoved then return end
-    frame:ClearAllPoints()
+local function finite(value)
+    return ordinary(value) and type(value)=="number" and value==value and math.abs(value)<math.huge
+end
+local function positionPanel(requireMerchant)
+    if frame.userMoved then return true end
     -- Anchor to UIParent only: avoid reciprocal anchors with merchant skins.
     local rootScale=safe(UIParent.GetEffectiveScale,UIParent)
     local merchantScale=MerchantFrame and safe(MerchantFrame.GetEffectiveScale,MerchantFrame)
     local right=MerchantFrame and safe(MerchantFrame.GetRight,MerchantFrame)
     local left=MerchantFrame and safe(MerchantFrame.GetLeft,MerchantFrame)
     local top=MerchantFrame and safe(MerchantFrame.GetTop,MerchantFrame)
+    local bottom=MerchantFrame and safe(MerchantFrame.GetBottom,MerchantFrame)
     local width=safe(UIParent.GetWidth,UIParent)
     local height=safe(UIParent.GetHeight,UIParent)
-    if api.Visible() and type(rootScale)=="number" and rootScale>0 and type(merchantScale)=="number"
-        and type(right)=="number" and type(left)=="number" and type(top)=="number" and type(width)=="number" and type(height)=="number" then
+    if api.Visible() and finite(rootScale) and rootScale>0 and finite(merchantScale) and merchantScale>0
+        and finite(right) and finite(left) and right>left and finite(top) and finite(bottom) and top>bottom
+        and finite(width) and width>0 and finite(height) and height>0 then
         local ratio=merchantScale/rootScale
         local x=right*ratio+8
+        if not finite(x) or not finite(top*ratio) or not finite(left*ratio) then return false end
         if x+WIDTH>width and left*ratio-WIDTH-8>=0 then x=left*ratio-WIDTH-8 end
         x=math.max(0,math.min(x,width-WIDTH))
+        frame:ClearAllPoints()
         frame:SetPoint("TOPLEFT",UIParent,"BOTTOMLEFT",x,math.min(height,top*ratio))
-    else
-        frame:SetPoint("CENTER",UIParent,"CENTER")
+        return true
     end
+    if requireMerchant then return false end
+    -- The centered fallback is only for a deliberate slash-command open.
+    frame:ClearAllPoints()
+    frame:SetPoint("CENTER",UIParent,"CENTER")
+    return true
 end
-local function openPanel(which)
-    createUI(); positionPanel()
+local function showPanel(which)
     if dirty then notify("Unsaved targets discarded.") end
     draft=nil; dirty=false; mode=nil;page=1
     frame:Show(); switch(which or "preview")
+end
+local function openPanel(which)
+    pendingPanelVisit=nil
+    createUI()
+    if not positionPanel(false) then return end
+    showPanel(which)
 end
 
 local function startAuto(visit,tries)
@@ -533,6 +550,29 @@ local function startAuto(visit,tries)
         return
     end
     if not plan.loading then engine:Start(plan.signature,true) else engine.attempted=true; refresh() end
+end
+
+-- Merchant skins can finish their layout after MERCHANT_SHOW. Never show a
+-- temporary centered panel; retry the hidden panel for up to one second.
+local function openVendorPanel(visit,tries)
+    if not engine or not engine.open or engine.visit~=visit or pendingPanelVisit~=visit then return end
+    if positionPanel(true) then
+        pendingPanelVisit=nil
+        showPanel("preview")
+        -- Keep the original data-settling delay for auto restocking, without
+        -- repositioning the visible panel. Do not start auto while it is hidden.
+        if api.After then
+            api.After(0.5,function()
+                if engine.visit==visit and engine.open then refresh(); startAuto(visit,1) end
+            end)
+        end
+    elseif tries<10 and api.After then
+        api.After(0.1,function() openVendorPanel(visit,tries+1) end)
+    else
+        pendingPanelVisit=nil
+        engine.attempted=true
+        notify("Merchant layout unavailable. Open EasyRestock with /er preview.")
+    end
 end
 
 local events=CreateFrame("Frame")
@@ -563,13 +603,10 @@ events:SetScript("OnEvent",function(_,event,arg)
         end
     elseif engine and event=="MERCHANT_SHOW" then
         if not engine:Open() then return end
-        openPanel("preview")
-        local visit=engine.visit
-        if api.After then
-            api.After(0.5,function()
-                if engine.visit==visit and engine.open then positionPanel(); refresh(); startAuto(visit,1) end
-            end)
-        end
+        createUI()
+        frame:Hide()
+        pendingPanelVisit=engine.visit
+        openVendorPanel(engine.visit,0)
     elseif engine and event=="MERCHANT_CLOSED" then
         engine:Close()
         if frame then closePanel() end

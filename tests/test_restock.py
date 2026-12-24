@@ -269,13 +269,14 @@ function methods:ClearAllPoints() self.point=nil end
 function methods:SetSize(w,h) self.width=w;self.height=h end
 function methods:GetWidth() return self.width end
 function methods:GetHeight() return self.height end
-function methods:GetEffectiveScale() return 1 end
+function methods:GetEffectiveScale() return self.scale or 1 end
 function methods:GetLeft() return self.left end
 function methods:GetRight() return self.right end
 function methods:GetTop() return self.top end
+function methods:GetBottom() return self.bottom end
 function methods:ClearFocus() self.focus=false end
 function methods:GetText() return self.text or "" end
-function methods:Show() self.shown=true end
+function methods:Show() self.shown=true; self.shows=(self.shows or 0)+1;self.showPoint=self.point and self.point[1] end
 function methods:Hide() self.shown=false end
 function methods:IsShown() return self.shown==true end
 function methods:SetShown(v) self.shown=v end
@@ -288,7 +289,7 @@ function methods:CreateTexture() return CreateFrame("Texture") end
 local function new(kind,name)
     local f=setmetatable({kind=kind,scripts={},events={},shown=true,enabled=true},{__index=function(_,k)
         if methods[k] then return methods[k] end
-        if k=="userMoved" or k=="left" or k=="right" or k=="top" or k=="active" or k=="over" or k=="focus" then return nil end
+        if k=="userMoved" or k=="left" or k=="right" or k=="top" or k=="bottom" or k=="shows" or k=="point" or k=="scale" or k=="active" or k=="over" or k=="focus" then return nil end
         return function() end
     end})
     objects[#objects+1]=f
@@ -297,7 +298,7 @@ local function new(kind,name)
 end
 function CreateFrame(kind,name) return new(kind,name) end
 UIParent=new("Frame"); UIParent:SetSize(1920,1080)
-MerchantFrame=new("Frame"); MerchantFrame.left=100; MerchantFrame.right=500; MerchantFrame.top=900
+MerchantFrame=new("Frame"); MerchantFrame.left=100; MerchantFrame.right=500; MerchantFrame.top=900; MerchantFrame.bottom=500
 BackdropTemplateMixin={}
 SlashCmdList={}
 DEFAULT_CHAT_FRAME={AddMessage=function() end}
@@ -340,6 +341,7 @@ function BuyMerchantItem(index,units)
     Mock.purchases[#Mock.purchases+1]={index=index,units=units}
 end
 function Mock.fire(ER,event,arg) ER.EventFrame.scripts.OnEvent(ER.EventFrame,event,arg) end
+function Mock.next() local cb=table.remove(timers,1);if cb then cb();return true end;return false end
 function Mock.drain() local n=0;while #timers>0 do n=n+1;assert(n<100);table.remove(timers,1)() end end
 '''
 
@@ -422,6 +424,113 @@ class AddonEntryTests(unittest.TestCase):
         Mock.fire(ER,"MERCHANT_CLOSED");Mock.drain()
         assert(#Mock.purchases==0)
         ''',er)
+
+    def _entry(self,script):
+        lua=LuaRuntime(unpack_returned_tuples=True)
+        lua.execute(UI_MOCKS)
+        er=lua.table()
+        for name in ("Catalog.lua","Engine.lua","EasyRestock.lua"):
+            lua.execute((ROOT/name).read_text(),"EasyRestock",er)
+        lua.execute(script,er)
+
+    def test_delayed_vendor_geometry_never_shows_center(self):
+        self._entry(r'''
+        local ER=...
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        EasyRestockDB.auto=true
+        MerchantFrame.right=nil
+        Mock.fire(ER,"MERCHANT_SHOW")
+        local f=EasyRestockFrame
+        assert(not f:IsShown() and f.shows==nil and #Mock.purchases==0)
+        Mock.next()
+        assert(not f:IsShown() and f.shows==nil and #Mock.purchases==0)
+        MerchantFrame.right=MerchantFrame.left -- degenerate bounds
+        Mock.next()
+        assert(not f:IsShown())
+        MerchantFrame.right=500
+        MerchantFrame.scale=0
+        Mock.next()
+        assert(not f:IsShown())
+        MerchantFrame.scale=1
+        Mock.next()
+        assert(f:IsShown() and f.showPoint=="TOPLEFT" and f.shows==1 and f.point[4]==508)
+        Mock.drain()
+        assert(f.shows==1 and #Mock.purchases==2 and f.point[4]==508)
+        ''')
+
+    def test_delayed_vendor_close_reopen_guards_old_callbacks(self):
+        self._entry(r'''
+        local ER=...
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        EasyRestockDB.auto=true
+        MerchantFrame.right=nil
+        Mock.fire(ER,"MERCHANT_SHOW")
+        local f=EasyRestockFrame
+        Mock.fire(ER,"MERCHANT_CLOSED")
+        Mock.drain()
+        assert(not f:IsShown() and f.shows==nil and #Mock.purchases==0)
+        Mock.fire(ER,"MERCHANT_SHOW")
+        Mock.fire(ER,"MERCHANT_CLOSED")
+        MerchantFrame.right=500
+        Mock.fire(ER,"MERCHANT_SHOW")
+        assert(f:IsShown() and f.shows==1)
+        Mock.drain()
+        assert(f.shows==1 and #Mock.purchases==2)
+        ''')
+
+    def test_manual_slash_center_and_cancels_pending_open(self):
+        self._entry(r'''
+        local ER=...
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        MerchantFrame:Hide()
+        SlashCmdList.EASYRESTOCK("")
+        local f=EasyRestockFrame
+        assert(f:IsShown() and f.point[1]=="CENTER" and f.save:IsShown())
+        f.close:Click()
+        MerchantFrame:Show()
+        MerchantFrame.right=nil
+        Mock.fire(ER,"MERCHANT_SHOW")
+        assert(not f:IsShown())
+        SlashCmdList.EASYRESTOCK("")
+        assert(f:IsShown() and f.point[1]=="CENTER" and f.save:IsShown())
+        MerchantFrame.right=500
+        Mock.drain()
+        assert(f:IsShown() and f.point[1]=="CENTER" and f.save:IsShown() and #Mock.purchases==0)
+        ''')
+
+    def test_normal_merchant_and_user_moved_position_do_not_jump(self):
+        self._entry(r'''
+        local ER=...
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        Mock.fire(ER,"MERCHANT_SHOW")
+        local f=EasyRestockFrame
+        assert(f:IsShown() and f.point[4]==508 and f.shows==1)
+        MerchantFrame.right=700
+        Mock.drain()
+        assert(f.shows==1 and f.point[4]==508)
+        f.userMoved=true
+        f:SetPoint("TOPLEFT",UIParent,"BOTTOMLEFT",60,700)
+        Mock.fire(ER,"MERCHANT_CLOSED")
+        MerchantFrame.right=nil
+        Mock.fire(ER,"MERCHANT_SHOW")
+        assert(f:IsShown() and f.point[4]==60)
+        Mock.drain()
+        assert(f.shows==2 and f.point[4]==60)
+        ''')
+
+    def test_layout_timeout_hides_panel_and_never_spends(self):
+        self._entry(r'''
+        local ER=...
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        EasyRestockDB.auto=true
+        MerchantFrame.right=nil
+        Mock.fire(ER,"MERCHANT_SHOW")
+        Mock.drain()
+        assert(not EasyRestockFrame:IsShown() and ER.Instance.attempted and #Mock.purchases==0)
+        MerchantFrame.right=500
+        SlashCmdList.EASYRESTOCK("preview")
+        assert(EasyRestockFrame:IsShown() and EasyRestockFrame.point[4]==508)
+        ''')
 
 
 if __name__ == "__main__":
