@@ -256,7 +256,24 @@ Mock={objects=objects,timers=timers,counts={},purchases={},money=10000,visible=t
 local methods={}
 function methods:SetScript(event,fn) self.scripts[event]=fn end
 function methods:RegisterEvent(event) self.events[event]=true end
-function methods:SetText(text) self.text=text end
+function methods:SetText(text)
+    self.text=text
+    if self.kind=="EditBox" and self.scripts.OnTextChanged then self.scripts.OnTextChanged(self,false) end
+end
+function methods:UserText(text)
+    self.text=text
+    if self.scripts.OnTextChanged then self.scripts.OnTextChanged(self,true) end
+end
+function methods:SetPoint(...) self.point={...} end
+function methods:ClearAllPoints() self.point=nil end
+function methods:SetSize(w,h) self.width=w;self.height=h end
+function methods:GetWidth() return self.width end
+function methods:GetHeight() return self.height end
+function methods:GetEffectiveScale() return 1 end
+function methods:GetLeft() return self.left end
+function methods:GetRight() return self.right end
+function methods:GetTop() return self.top end
+function methods:ClearFocus() self.focus=false end
 function methods:GetText() return self.text or "" end
 function methods:Show() self.shown=true end
 function methods:Hide() self.shown=false end
@@ -264,14 +281,14 @@ function methods:IsShown() return self.shown==true end
 function methods:SetShown(v) self.shown=v end
 function methods:SetEnabled(v) self.enabled=v end
 function methods:IsEnabled() return self.enabled~=false end
-function methods:HasFocus() return false end
+function methods:HasFocus() return self.focus==true end
 function methods:Click() if self.enabled~=false and self.scripts.OnClick then self.scripts.OnClick(self) end end
 function methods:CreateFontString() return CreateFrame("FontString") end
 function methods:CreateTexture() return CreateFrame("Texture") end
 local function new(kind,name)
     local f=setmetatable({kind=kind,scripts={},events={},shown=true,enabled=true},{__index=function(_,k)
         if methods[k] then return methods[k] end
-        if k=="userMoved" then return nil end
+        if k=="userMoved" or k=="left" or k=="right" or k=="top" or k=="active" or k=="over" or k=="focus" then return nil end
         return function() end
     end})
     objects[#objects+1]=f
@@ -279,8 +296,8 @@ local function new(kind,name)
     return f
 end
 function CreateFrame(kind,name) return new(kind,name) end
-UIParent=new("Frame")
-MerchantFrame=new("Frame")
+UIParent=new("Frame"); UIParent:SetSize(1920,1080)
+MerchantFrame=new("Frame"); MerchantFrame.left=100; MerchantFrame.right=500; MerchantFrame.top=900
 BackdropTemplateMixin={}
 SlashCmdList={}
 DEFAULT_CHAT_FRAME={AddMessage=function() end}
@@ -342,14 +359,68 @@ class AddonEntryTests(unittest.TestCase):
         EasyRestockFrame.buy:Click(); Mock.drain()
         assert(#Mock.purchases==2 and Mock.counts[4540]==20 and Mock.counts[2515]==200)
         EasyRestockFrame.settings:Click()
-        local input=EasyRestockFrame.rows[1].input; input:SetText("25");EasyRestockFrame.rows[1].apply:Click()
+        local input=EasyRestockFrame.rows[1].input; input:UserText("25");EasyRestockFrame.save:Click()
         assert(EasyRestockDB.targets.food==25 and #Mock.purchases==2)
-        EasyRestockFrame.auto:Click();assert(EasyRestockDB.auto==true)
+        EasyRestockFrame.auto:Click();assert(EasyRestockDB.auto==false);EasyRestockFrame.save:Click();assert(EasyRestockDB.auto==true)
         Mock.fire(ER,"MERCHANT_CLOSED"); assert(not EasyRestockFrame:IsShown())
         Mock.fire(ER,"MERCHANT_SHOW");Mock.drain()
         assert(Mock.counts[4540]==25 and #Mock.purchases==3)
         Mock.fire(ER,"MERCHANT_CLOSED"); Mock.drain()
         assert(not ER.Instance.open and #Mock.purchases==3)
+        ''',er)
+
+    def test_draft_pagination_validation_close_and_anchor(self):
+        lua=LuaRuntime(unpack_returned_tuples=True)
+        lua.execute(UI_MOCKS)
+        er=lua.table()
+        for name in ("Catalog.lua","Engine.lua","EasyRestock.lua"):
+            lua.execute((ROOT/name).read_text(),"EasyRestock",er)
+        lua.execute(r'''
+        local ER=...
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        Mock.fire(ER,"MERCHANT_SHOW")
+        local f=EasyRestockFrame
+        assert(f.point[2]==UIParent and f.point[4]==508)
+        f.settings:Click()
+        assert(ER.Instance.attempted and f.capInput:GetText()=="1")
+        assert(f.height<500)
+        f.rows[1].input:UserText("42")
+        Mock.fire(ER,"BAG_UPDATE_DELAYED")
+        assert(f.rows[1].input:GetText()=="42" and EasyRestockDB.targets.food~=42)
+        f.auto:Click(); f.capInput:UserText("-1")
+        f.save:Click()
+        assert(not EasyRestockDB.auto and EasyRestockDB.targets.food~=42)
+        f.capInput:UserText("0.5")
+        f.custom:UserText("70001");f.customAdd:Click()
+        f.custom:UserText("70002");f.customAdd:Click()
+        f.custom:UserText("70003");f.customAdd:Click()
+        assert(f.prev:IsEnabled())
+        f.prev:Click()
+        assert(f.rows[1].input:GetText()=="42")
+        f.preview:Click()
+        assert(f.save:IsShown())  -- dirty draft cannot silently vanish
+        f.save:Click()
+        assert(EasyRestockDB.targets.food==42 and EasyRestockDB.cap==5000 and EasyRestockDB.auto)
+        assert(EasyRestockDB.custom[70001]==5 and EasyRestockDB.custom[70003]==5)
+        assert(#Mock.purchases==0)
+        f.next:Click()
+        f.rows[1].input:UserText("0")
+        f.save:Click()
+        assert(EasyRestockDB.custom[70003]==nil)
+        local old=EasyRestockDB.targets.food
+        f.rows[1].input:UserText("9")
+        f.rows[1].input.focus=true
+        f.discard:Click()
+        assert(f.rows[1].input:GetText()==tostring(old))
+        f.rows[1].input:UserText("9")
+        f.close:Click()
+        assert(not f:IsShown() and #Mock.purchases==0)
+        Mock.fire(ER,"MERCHANT_CLOSED")
+        MerchantFrame.left=1300;MerchantFrame.right=1900
+        Mock.fire(ER,"MERCHANT_SHOW")
+        assert(f.point[2]==UIParent and f.point[4]==918)
+        Mock.fire(ER,"MERCHANT_CLOSED");Mock.drain()
+        assert(#Mock.purchases==0)
         ''',er)
 
 

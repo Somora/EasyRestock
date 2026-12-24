@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0 — interface refinements (development)
+
+- Opaque charcoal and teal merchant panel; compact height follows visible rows, with left/right screen-relative positioning.
+- Clear preview of active targets, carried stock, deficit, purchase quantity, prices and visit spending; item status tooltips.
+- Edit targets across pages, add custom items, set ammo and visit cap and enable auto mode, then save everything together. Unsaved edits are preserved through refreshes; explicit discard and close behavior.
+- Auto remains opt-in, shared purchase safeguards unchanged; no merchant-frame anchor dependencies.
+
 ## 0.1.0 — initial development version
 
 - Standalone Forever (interface 16001) merchant panel with paginated preview and editable per-character targets.
