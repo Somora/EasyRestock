@@ -2,6 +2,7 @@ package-as: EasyRestock
 manual-changelog: CHANGELOG.md
 
 ignore:
+  - artwork
   - tests
   - .git
   - .github
