@@ -1,6 +1,6 @@
 # EasyRestock
 
-Lightweight, standalone vendor restocking for **World of Warcraft: Forever** (1.60.1, interface 16001). Version 0.1.0 is ready for initial in-game validation. No dependency on another addon.
+Lightweight, standalone vendor restocking for **World of Warcraft: Forever** (1.60.1, interface 16001). Version 0.1.1 is a beta release. No dependency on another addon.
 
 ## Getting started
 
@@ -25,9 +25,9 @@ Install the single **EasyRestock** folder in `World of Warcraft/_forever_/Interf
 - Closing the addon panel stops queued purchasing. EasyRestock never sells, destroys, equips, crafts or uses items. It does not repair and is designed to work beside EasySell/EasyAutoRepair without modifying their files or hooking vendor functions.
 - Class reagent spell levels are conservative suggestions; the player chooses which actual supplies to track. Custom items offer an explicit fallback for any item not recognized in the food/water catalog or class preset.
 
-### Initial validation
+### Validation
 
-The offline suite mocks merchant APIs and UI events; it does not place any real purchases. In-game verification still needs to confirm the layout with the Forever client and actual vendor behavior on ordinary single and multi-item packs. Start with **Auto OFF**, a small cap, a low-value item and an empty deficit. Verify preview price, inventory count, pack rounding and merchant-close behavior before enabling auto mode.
+The offline suite mocks merchant APIs and UI events; it does not place any real purchases. The panel layout, a small vendor purchase and the opening-position fix were tested in Forever; broader real-client coverage, including multiple merchant pack types, is still useful. Start with **Auto OFF**, a small cap, a low-value item and an empty deficit. Verify preview price, inventory count, pack rounding and merchant-close behavior before enabling auto mode.
 
 Run tests with Lua 5.1 via Python's `lupa.lua51`:
 
@@ -41,4 +41,4 @@ Implementation API references are the Blizzard-generated client API declarations
 
 GNU General Public License v3.0; see [LICENSE](LICENSE). Project artwork is kept outside the runtime package.
 
-CurseForge: [EasyRestock](https://www.curseforge.com/wow/addons/easyrestock). First release requires a separate release decision; no tag has been created for this development commit.
+CurseForge: [EasyRestock](https://www.curseforge.com/wow/addons/easyrestock). Releases are available on [GitHub](https://github.com/Somora/EasyRestock/releases). Beta builds may require CurseForge moderation before appearing in the client.
