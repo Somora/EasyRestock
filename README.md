@@ -1,18 +1,44 @@
 # EasyRestock
 
-Lightweight vendor restocking for **World of Warcraft: Forever** (1.60.1, interface 16001).
+Lightweight, standalone vendor restocking for **World of Warcraft: Forever** (1.60.1, interface 16001). Version 0.1.0 is ready for initial in-game validation. No dependency on another addon.
 
-**Status: in development; no installable release is available yet.**
+## Getting started
 
-## Planned design
+Install the single **EasyRestock** folder in `World of Warcraft/_forever_/Interface/AddOns/`, enable EasyRestock and open a merchant. A compact, movable panel appears beside the merchant (clamped to the screen).
 
-- One compact, easy-to-use vendor interface.
-- Class-aware supplies and stock targets, including buff reagents, poisons, pet food and ammunition.
-- Level-appropriate upgrades for food, water and ammo when available at the current vendor.
-- Optional automatic buying, disabled by default, with a configurable spending limit and a clear purchase preview.
-- Never purchase above the requested quantity, spending cap or available funds; skip unavailable items.
-- Designed to coexist with EasySell and EasyAutoRepair.
+- **Restock** displays your carried stock, targets, selected vendor offers and exact purchase cost. **Buy all listed** purchases the complete paginated preview, within the visit limit. If the preview changes before you click, review it again.
+- **Targets** lets you set food, water, ammunition and class reagent quantities. Set a target to 0 to disable it. Press **Set** or Enter to apply.
+- Food and water select the best eligible rank among recognized original-world vendor staples, based on the client's live required level and item level, then price. Older stock is never sold or discarded. Equal or higher ranks count toward the target; the addon refuses to downgrade if you already carry a stronger rank.
+- Ammo chooses arrows for an equipped bow or crossbow, bullets for a gun. You can explicitly select arrows/bullets instead using the ammo button. The target is off by default for non-hunters.
+- Appropriate class reagent options are shown for mages, priests, druids, paladins, shamans, rogues and warlocks. These are off by default; enable the supplies you actually use. Exact merchant availability and live usability are required.
+- Add a custom item by entering its numeric ID or pasting an item link in **Targets**, then choose a quantity. Useful for pet food, profession supplies, consumables, poison ingredients, or vendor items that are not in the built-in catalog. A custom item that duplicates an active food/water/ammo target is not bought twice; disable that family target if you prefer the exact item.
+- The per-character **Visit limit** defaults to **1 gold** (you can change it, or set 0 to prevent spending). It applies to all manual and automatic orders in a merchant visit, including reserved in-flight purchases.
+- **Auto: OFF** is the default. Turning this on authorizes one restock attempt on future merchant visits, still subject to the visit limit. Changing a setting does not cause a purchase immediately.
+- **Stop** cancels remaining actions. A purchase already sent to the game cannot be undone. If the game never confirms a purchase, EasyRestock refuses to retry it. Check your bags; use `/er resetpending` to acknowledge the unresolved result before making another purchase.
+- Open the settings outside the merchant with either `/er` or `/easyrestock`. Use `/er preview` to show the preview. Your settings are saved per character.
 
-## License
+## Purchase safety
 
-GNU General Public License v3.0; see [LICENSE](LICENSE).
+- Previewed offers must be gold-priced, usable, purchasable, non-quest-starting items. Currency and other extended-cost offers, unknown or incomplete data, and unavailable stock are skipped. The modern Forever merchant fields are required for purchases.
+- Required level, vendor index, item identity, price, pack size, available stock, money, target and remaining cap are checked immediately before buying. The addon rounds *down* to whole vendor packs, counts only carried inventory (not the bank), and never deliberately buys past the target.
+- Each purchase command is bounded by the merchant's maximum stack and confirmed in inventory before another command is sent. No blind retries. Merchant close, combat, a changed offer or unknown purchase result stops the queue.
+- Closing the addon panel stops queued purchasing. EasyRestock never sells, destroys, equips, crafts or uses items. It does not repair and is designed to work beside EasySell/EasyAutoRepair without modifying their files or hooking vendor functions.
+- Class reagent spell levels are conservative suggestions; the player chooses which actual supplies to track. Custom items offer an explicit fallback for any item not recognized in the food/water catalog or class preset.
+
+### Initial validation
+
+The offline suite mocks merchant APIs and UI events; it does not place any real purchases. In-game verification still needs to confirm the layout with the Forever client and actual vendor behavior on ordinary single and multi-item packs. Start with **Auto OFF**, a small cap, a low-value item and an empty deficit. Verify preview price, inventory count, pack rounding and merchant-close behavior before enabling auto mode.
+
+Run tests with Lua 5.1 via Python's `lupa.lua51`:
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+Implementation API references are the Blizzard-generated client API declarations and native MerchantFrame on the [Forever branch of the WoW UI source](https://github.com/Gethe/wow-ui-source/tree/forever/Interface/AddOns), in particular [merchant item structure](https://github.com/Gethe/wow-ui-source/blob/forever/Interface/AddOns/Blizzard_APIDocumentationGenerated/MerchantFrameDocumentation.lua), [item information](https://github.com/Gethe/wow-ui-source/blob/forever/Interface/AddOns/Blizzard_APIDocumentationGenerated/ItemDocumentation.lua), and [merchant purchase behavior](https://github.com/Gethe/wow-ui-source/blob/forever/Interface/AddOns/Blizzard_UIPanels_Game/Mainline/MerchantFrame.lua). The addon is original source; competitor code is not used.
+
+## Licensing
+
+GNU General Public License v3.0; see [LICENSE](LICENSE). Project artwork is kept outside the runtime package.
+
+CurseForge: [EasyRestock](https://www.curseforge.com/wow/addons/easyrestock). First release requires a separate release decision; no tag has been created for this development commit.

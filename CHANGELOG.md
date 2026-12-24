@@ -1,5 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 — initial development version
 
-- Initial project setup. No addon build or release has been published.
+- Standalone Forever (interface 16001) merchant panel with paginated preview and editable per-character targets.
+- Level-appropriate recognized vendor food/water, weapon-compatible ammo, optional class reagents and exact custom item targets.
+- Gold-only purchase safeguards: live preview, whole-pack quantity checks, configurable shared visit spending cap, stock revalidation, serialized inventory confirmation, opt-in automatic purchases, no blind retries.
+- Stop on combat, merchant close, stale preview or uncertain checkout; explicit acknowledgement required to retry an unconfirmed purchase.
+- Original Lua implementation and Lua 5.1 mocked regression tests. In-game validation pending.

@@ -1,0 +1,357 @@
+"""Offline Lua 5.1 tests for the planner, purchase queue and addon entry point."""
+from pathlib import Path
+import unittest
+from lupa.lua51 import LuaRuntime
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = r'''
+local ER=...
+local F={}
+function F.new(class, level)
+    local f={class=class or "MAGE", level=level or 20, money=1000000, visible=true,
+        combat=false, stock={}, items={}, offers={}, calls={}, timers={}, ammo="arrows", confirm=true}
+    local api={}
+    function api.Visible() return f.visible end
+    function api.InCombat() return f.combat end
+    function api.Class() return f.class end
+    function api.Level() return f.level end
+    function api.Money() return f.money end
+    function api.NumOffers() return #f.offers end
+    function api.Offer(i) return f.offers[i] end
+    function api.Count(id) return f.stock[id] or 0 end
+    function api.Item(id) return f.items[id] end
+    function api.ItemClass(id) local m=f.items[id]; if m then return m.classID,m.subclassID end end
+    function api.BagIDs() local ids={}; for id,n in pairs(f.stock) do if n>0 then ids[#ids+1]=id end end; return ids end
+    function api.AmmoCategory() return f.ammo end
+    function api.After(_,cb) f.timers[#f.timers+1]=cb; return true end
+    function api.Buy(index,units)
+        local offer=f.offers[index]
+        assert(units>0 and units%offer.pack==0 and units<=offer.maxUnits)
+        if offer.stock~=-1 then assert(units<=offer.stock); offer.stock=offer.stock-units end
+        local cost=(units/offer.pack)*offer.price
+        assert(cost<=f.money); f.money=f.money-cost
+        f.calls[#f.calls+1]={index=index,id=offer.id,units=units,cost=cost}
+        if f.confirm then f.stock[offer.id]=(f.stock[offer.id] or 0)+units end
+        return true
+    end
+    function f:add(id,name,minLevel,itemLevel,classID,subclassID,price,pack,stock,maxUnits)
+        self.items[id]={name=name,minLevel=minLevel,itemLevel=itemLevel,classID=classID,subclassID=subclassID}
+        local v={id=id,name=name,price=price or 100,pack=pack or 1,stock=stock==nil and -1 or stock,
+            maxUnits=maxUnits or 20,purchasable=true,usable=true,extended=false,questStart=false}
+        self.offers[#self.offers+1]=v; return v
+    end
+    function f:next()
+        local cb=table.remove(self.timers,1)
+        if cb then cb(); return true end
+        return false
+    end
+    function f:drain()
+        local n=0
+        while self:next() do n=n+1; assert(n<1000,"timer loop") end
+    end
+    local p=ER.NormalizeProfile(nil,f.class)
+    p.targets.food=0; p.targets.water=0; p.targets.ammo=0
+    f.api=api; f.profile=p; f.engine=ER.Engine.New(api,p)
+    f.engine:Open()
+    return f
+end
+return F
+'''
+
+class RestockTests(unittest.TestCase):
+    def setUp(self):
+        self.lua=LuaRuntime(unpack_returned_tuples=True)
+        self.er=self.lua.table()
+        for name in ("Catalog.lua","Engine.lua"):
+            self.lua.execute((ROOT/name).read_text(),"EasyRestock",self.er)
+        self.fixture=self.lua.execute(FIXTURE,self.er)
+
+    def test_best_food_and_water_use_live_required_level_and_price(self):
+        self.lua.execute(r'''
+        local F=...
+        local f=F.new("MAGE",15)
+        local e,p=f.engine,f.profile; p.targets.food=20; p.targets.water=20
+        f:add(4540,"Bread",1,5,0,5,20,1,-1,20)
+        f:add(4541,"Fine Bread",5,15,0,5,45,1,-1,20)
+        f:add(4542,"Cornbread",15,25,0,5,100,5,-1,20)
+        f:add(4544,"Spice Bread",25,35,0,5,150,5,-1,20)
+        f:add(159,"Spring Water",1,5,0,5,10,1,-1,20)
+        f:add(1205,"Melon Juice",15,25,0,5,80,5,-1,20)
+        f.stock[4540]=10; f.stock[4542]=5; f.stock[1205]=10
+        local plan=e:Plan()
+        assert(#plan.actions==2)
+        assert(plan.actions[1].id==4542 and plan.actions[1].units==15)
+        assert(plan.actions[2].id==1205 and plan.actions[2].units==10)
+        assert(#f.calls==0)
+        assert(e:Start(plan.signature,false)); f:drain()
+        assert(f.stock[4540]==10 and f.stock[4542]==20 and f.stock[1205]==20)
+        assert(f.engine.reserved==460 and #f.calls==2)
+        ''',self.fixture)
+
+    def test_no_downgrade_and_uncached_stock_fails_closed(self):
+        self.lua.execute(r'''
+        local F=...
+        local f=F.new("MAGE",30); f.profile.targets.food=20
+        f:add(4541,"Old bread",5,15,0,5)
+        f.items[4544]={name="Better bread",minLevel=25,itemLevel=35,classID=0,subclassID=5}
+        f.stock[4544]=1
+        local plan=f.engine:Plan()
+        assert(#plan.actions==0 and plan.rows[1].status=="Better tier already in bags")
+        f.items[4544]=nil
+        plan=f.engine:Plan()
+        assert(#plan.actions==0 and plan.rows[1].status=="Stock count unavailable")
+        ''',self.fixture)
+
+    def test_ammo_mode_and_class_targets(self):
+        self.lua.execute(r'''
+        local F=...
+        local f=F.new("HUNTER",20); f.profile.targets.ammo=200
+        f:add(2515,"Arrow",5,10,6,2,100,200,-1,200)
+        f:add(2519,"Bullet",5,10,6,3,200,200,-1,200)
+        local p=f.engine:Plan(); assert(#p.actions==1 and p.actions[1].id==2515)
+        f.ammo="bullets"; p=f.engine:Plan(); assert(p.actions[1].id==2519)
+        f.ammo=nil; p=f.engine:Plan(); assert(#p.actions==0)
+        f.profile.ammoMode="arrows"; p=f.engine:Plan(); assert(p.actions[1].id==2515)
+        local m=F.new("MAGE",19); m.profile.reagents[17031]=20
+        m:add(17031,"Rune of Teleportation",0,10,5,0)
+        assert(#m.engine:Plan().actions==0)
+        m.level=20; assert(m.engine:Plan().actions[1].id==17031)
+        m.class="ROGUE"; assert(#m.engine:Plan().actions==0)
+        ''',self.fixture)
+
+    def test_unknown_extended_currency_invalid_and_unusable_never_buy(self):
+        self.lua.execute(r'''
+        local F=...
+        local f=F.new()
+        local v=f:add(70001,"Custom",0,1,7,0)
+        f.profile.custom[70001]=10
+        local bad={
+            {"extended",true}, {"currency",123}, {"spellID",123}, {"questStart",true},
+            {"purchasable",false}, {"usable",false}, {"price",0}, {"price",-1},
+            {"pack",0}, {"stock",0}, {"maxUnits",0}, {"minLevel",nil},
+        }
+        local original={}
+        for k,x in pairs(v) do original[k]=x end
+        for _,value in ipairs(bad) do
+            if value[1]~="minLevel" then
+                v[value[1]]=value[2]
+                assert(#f.engine:Plan().actions==0,value[1])
+                v[value[1]]=original[value[1]]
+            end
+        end
+        f.items[70001]=nil
+        local plan=f.engine:Plan()
+        assert(#plan.actions==0 and plan.loading==true)
+        assert(not f.engine:Start(plan.signature,false) and #f.calls==0)
+        ''',self.fixture)
+
+    def test_pack_rounding_finite_stock_and_max_stack_chunks(self):
+        self.lua.execute(r'''
+        local F=...
+        local f=F.new(); local e=f.engine
+        f.profile.custom[70001]=13; f.profile.cap=250
+        f:add(70001,"Supply",0,1,7,0,100,5,14,5)
+        local plan=e:Plan(); assert(plan.total==200 and plan.actions[1].units==10)
+        assert(e:Start(plan.signature,false)); assert(#f.calls==1); f:drain()
+        assert(#f.calls==2 and f.calls[1].units==5 and f.calls[2].units==5)
+        assert(e.reserved==200 and f.stock[70001]==10 and not e.running)
+        assert(#e:Plan().actions==0)
+        ''',self.fixture)
+
+    def test_cap_aggregates_across_targets_and_repeated_manual_purchase(self):
+        self.lua.execute(r'''
+        local F=...
+        local f=F.new(); local e=f.engine
+        f.profile.cap=500; f.money=700
+        f.profile.custom[70001]=10;f.profile.custom[70002]=10
+        f:add(70001,"One",0,1,7,0,100,2,-1,10)
+        f:add(70002,"Two",0,1,7,0,100,2,-1,10)
+        local plan=e:Plan(); assert(plan.total==500)
+        e:Start(plan.signature,false);f:drain()
+        assert(e.reserved==500 and f.money==200 and #e:Plan().actions==0)
+        assert(not e:Start(e:Plan().signature,false))
+        assert(not e:Open() and e.reserved==500)
+        e:Close(); f.money=200; e:Open(); assert(e.reserved==0)
+        ''',self.fixture)
+
+    def test_stale_preview_and_price_change_before_second_call(self):
+        self.lua.execute(r'''
+        local F=...
+        local f=F.new(); local e=f.engine; f.profile.custom[70001]=10
+        local v=f:add(70001,"Supply",0,1,7,0,100,5,-1,5)
+        local plan=e:Plan(); v.price=200
+        assert(not e:Start(plan.signature,false) and #f.calls==0)
+        plan=e:Plan(); assert(e:Start(plan.signature,false)); assert(#f.calls==1)
+        v.price=300; f:drain()
+        assert(#f.calls==1 and not e.running)
+        ''',self.fixture)
+
+    def test_merchant_close_and_combat_cancel_pending_timer(self):
+        self.lua.execute(r'''
+        local F=...
+        local f=F.new();f.profile.custom[70001]=20
+        f:add(70001,"Supply",0,1,7,0,100,5,-1,5)
+        local e=f.engine; e:Start(e:Plan().signature,false)
+        assert(#f.calls==1); f.visible=false; e:Close(); f:drain()
+        assert(#f.calls==1 and not e.running)
+        f.visible=true; e:Open(); e:Start(e:Plan().signature,false)
+        assert(#f.calls==2); f.combat=true; f:drain()
+        assert(#f.calls==2 and not e.running)
+        ''',self.fixture)
+
+    def test_unconfirmed_transaction_is_not_retried_even_after_reopen(self):
+        self.lua.execute(r'''
+        local F=...
+        local f=F.new();f.profile.custom[70001]=20;f.confirm=false
+        f:add(70001,"Supply",0,1,7,0,100,5,-1,5)
+        local e=f.engine;e:Start(e:Plan().signature,false);f:drain()
+        assert(#f.calls==1 and e.uncertain and not e.running)
+        assert(#e:Plan().actions==0)
+        e:Close();e:Open();assert(#e:Plan().actions==0)
+        f.stock[70001]=5
+        assert(#e:Plan().actions==1 and not e.uncertain)
+        ''',self.fixture)
+
+    def test_automatic_requires_opt_in_and_runs_once_per_visit(self):
+        self.lua.execute(r'''
+        local F=...
+        local f=F.new();f.profile.custom[70001]=10
+        f:add(70001,"Supply",0,1,7,0,100,5,-1,5)
+        local e=f.engine
+        assert(not e:Start(e:Plan().signature,true) and #f.calls==0)
+        f.profile.auto=true;e:Start(e:Plan().signature,true);f:drain()
+        assert(#f.calls==2 and not e:Start(e:Plan().signature,true))
+        f.stock[70001]=0;assert(not e:Start(e:Plan().signature,true))
+        ''',self.fixture)
+
+    def test_duplicate_custom_and_family_not_double_bought(self):
+        self.lua.execute(r'''
+        local F=...
+        local f=F.new();f.profile.targets.food=10;f.profile.custom[4540]=10
+        f:add(4540,"Bread",1,5,0,5,100,1,-1,10)
+        local plan=f.engine:Plan();assert(#plan.actions==1 and plan.rows[4].status=="Already covered by another target")
+        f.engine:Start(plan.signature,false);f:drain();assert(f.stock[4540]==10)
+        ''',self.fixture)
+
+    def test_malformed_profile_and_secret_fields(self):
+        self.lua.execute(r'''
+        local ER,F=...
+        local p=ER.NormalizeProfile({auto="yes",cap=-5,ammoMode="x",targets={food=-1,water=50000,ammo=0},reagents={x=50},custom={[123]=100000,[-1]=50,[456]=2}},"MAGE")
+        assert(p.auto==false and p.cap==10000 and p.targets.food==20 and p.targets.ammo==0)
+        assert(p.custom[123]==nil and p.custom[456]==2)
+        local f=F.new();f.profile.custom[70001]=10
+        local v=f:add(70001,"Supply",0,1,7,0)
+        local secret={};issecretvalue=function(x) return x==secret end
+        v.price=secret
+        assert(#f.engine:Plan().actions==0)
+        v.price=100;f.api.Count=function() return secret end
+        assert(#f.engine:Plan().actions==0)
+        issecretvalue=nil
+        ''',self.er,self.fixture)
+
+
+UI_MOCKS = r'''
+local objects,timers={},{}
+Mock={objects=objects,timers=timers,counts={},purchases={},money=10000,visible=true,combat=false}
+local methods={}
+function methods:SetScript(event,fn) self.scripts[event]=fn end
+function methods:RegisterEvent(event) self.events[event]=true end
+function methods:SetText(text) self.text=text end
+function methods:GetText() return self.text or "" end
+function methods:Show() self.shown=true end
+function methods:Hide() self.shown=false end
+function methods:IsShown() return self.shown==true end
+function methods:SetShown(v) self.shown=v end
+function methods:SetEnabled(v) self.enabled=v end
+function methods:IsEnabled() return self.enabled~=false end
+function methods:HasFocus() return false end
+function methods:Click() if self.enabled~=false and self.scripts.OnClick then self.scripts.OnClick(self) end end
+function methods:CreateFontString() return CreateFrame("FontString") end
+function methods:CreateTexture() return CreateFrame("Texture") end
+local function new(kind,name)
+    local f=setmetatable({kind=kind,scripts={},events={},shown=true,enabled=true},{__index=function(_,k)
+        if methods[k] then return methods[k] end
+        if k=="userMoved" then return nil end
+        return function() end
+    end})
+    objects[#objects+1]=f
+    if name then _G[name]=f end
+    return f
+end
+function CreateFrame(kind,name) return new(kind,name) end
+UIParent=new("Frame")
+MerchantFrame=new("Frame")
+BackdropTemplateMixin={}
+SlashCmdList={}
+DEFAULT_CHAT_FRAME={AddMessage=function() end}
+NUM_BAG_SLOTS=4
+INVSLOT_RANGED=18
+function InCombatLockdown() return Mock.combat end
+function UnitClass() return "Hunter","HUNTER" end
+function UnitLevel() return 20 end
+function GetMoney() return Mock.money end
+function GetMerchantNumItems() return 2 end
+function GetMerchantItemLink(index) return "item:"..({4540,2515})[index] end
+function GetMerchantItemMaxStack(index) return index==1 and 20 or 200 end
+function GetInventoryItemLink() return "item:10000" end
+C_MerchantFrame={GetItemInfo=function(index)
+    return {name=index==1 and "Bread" or "Arrows", price=100,stackCount=index==1 and 5 or 200,
+      numAvailable=-1,isPurchasable=true,isUsable=true,hasExtendedCost=false,isQuestStartItem=false}
+end}
+local function info(id)
+    id=tonumber(id) or tonumber(id:match("item:(%d+)"))
+    local names={[4540]="Bread",[2515]="Arrows",[10000]="Bow"}
+    local cls={[4540]=0,[2515]=6,[10000]=2}
+    local sub={[4540]=5,[2515]=2,[10000]=2}
+    if not names[id] then return nil end
+    return names[id],"item:"..id,1,5,1,"Type","Subtype",20,"",1,1,cls[id],sub[id]
+end
+C_Item={GetItemInfo=info,GetItemCount=function(id) return Mock.counts[id] or 0 end,
+ GetItemInfoInstant=function(link)
+    local id=tonumber(link) or tonumber(link:match("item:(%d+)"))
+    local _,_,_,_,_,_,_,_,_,_,_,classID,subclassID=info(id)
+    return id,"","",nil,nil,classID,subclassID
+ end}
+C_Container={GetContainerNumSlots=function() return 0 end,GetContainerItemID=function() return nil end}
+C_Timer={After=function(seconds,cb) timers[#timers+1]=cb end}
+function BuyMerchantItem(index,units)
+    local id=tonumber(GetMerchantItemLink(index):match("item:(%d+)"))
+    local pack=C_MerchantFrame.GetItemInfo(index).stackCount
+    assert(units%pack==0)
+    Mock.money=Mock.money-units/pack*100
+    Mock.counts[id]=(Mock.counts[id] or 0)+units
+    Mock.purchases[#Mock.purchases+1]={index=index,units=units}
+end
+function Mock.fire(ER,event,arg) ER.EventFrame.scripts.OnEvent(ER.EventFrame,event,arg) end
+function Mock.drain() local n=0;while #timers>0 do n=n+1;assert(n<100);table.remove(timers,1)() end end
+'''
+
+class AddonEntryTests(unittest.TestCase):
+    def test_actual_merchant_events_and_buttons(self):
+        lua=LuaRuntime(unpack_returned_tuples=True)
+        lua.execute(UI_MOCKS)
+        er=lua.table()
+        for name in ("Catalog.lua","Engine.lua","EasyRestock.lua"):
+            lua.execute((ROOT/name).read_text(),"EasyRestock",er)
+        lua.execute(r'''
+        local ER=...
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        assert(EasyRestockDB.auto==false)
+        Mock.fire(ER,"MERCHANT_SHOW"); Mock.drain()
+        assert(EasyRestockFrame:IsShown() and #Mock.purchases==0 and EasyRestockFrame.buy:IsEnabled())
+        EasyRestockFrame.buy:Click(); Mock.drain()
+        assert(#Mock.purchases==2 and Mock.counts[4540]==20 and Mock.counts[2515]==200)
+        EasyRestockFrame.settings:Click()
+        local input=EasyRestockFrame.rows[1].input; input:SetText("25");EasyRestockFrame.rows[1].apply:Click()
+        assert(EasyRestockDB.targets.food==25 and #Mock.purchases==2)
+        EasyRestockFrame.auto:Click();assert(EasyRestockDB.auto==true)
+        Mock.fire(ER,"MERCHANT_CLOSED"); assert(not EasyRestockFrame:IsShown())
+        Mock.fire(ER,"MERCHANT_SHOW");Mock.drain()
+        assert(Mock.counts[4540]==25 and #Mock.purchases==3)
+        Mock.fire(ER,"MERCHANT_CLOSED"); Mock.drain()
+        assert(not ER.Instance.open and #Mock.purchases==3)
+        ''',er)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

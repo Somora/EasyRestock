@@ -5,6 +5,7 @@ ignore:
   - artwork
   - tests
   - .git
+  - .gitignore
   - .github
   - .pkgmeta
   - AGENTS.md

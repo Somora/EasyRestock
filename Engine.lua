@@ -1,0 +1,402 @@
+-- Pure planning and fail-closed asynchronous purchase engine.
+-- Engine depends only on the supplied client adapter and profile.
+local _, ER = ...
+local C = ER.Catalog
+local E = {}
+ER.Engine = E
+E.__index = E
+
+local function ordinary(v)
+    if type(issecretvalue) == "function" then
+        local ok, secret = pcall(issecretvalue, v)
+        if not ok or secret then return false end
+    end
+    return true
+end
+ER.Ordinary = ordinary
+
+local function int(v, lo, hi)
+    if not ordinary(v) or type(v) ~= "number" or v ~= v or
+       v ~= math.floor(v) or v < lo or v > hi then
+        return nil
+    end
+    return v
+end
+ER.Int = int
+
+local function str(v)
+    return ordinary(v) and type(v) == "string" and v ~= "" and v or nil
+end
+ER.String = str
+
+function ER.SafeCall(fn, ...)
+    if type(fn) ~= "function" then return nil end
+    local ok, a,b,c,d,e,f,g,h,i,j,k,l,m,n,o = pcall(fn, ...)
+    if not ok then return nil end
+    return a,b,c,d,e,f,g,h,i,j,k,l,m,n,o
+end
+local safe = ER.SafeCall
+
+function ER.NormalizeProfile(raw, class)
+    local p = C.Defaults(class)
+    if type(raw) ~= "table" then return p end
+    p.auto = raw.auto == true
+    p.cap = int(raw.cap, 0, C.maxCap) or p.cap
+    if raw.ammoMode == "arrows" or raw.ammoMode == "bullets" or raw.ammoMode == "auto" then
+        p.ammoMode = raw.ammoMode
+    end
+    for key, default in pairs(p.targets) do
+        local value = type(raw.targets) == "table" and raw.targets[key]
+        p.targets[key] = int(value, 0, C.maxTarget) or default
+    end
+    if type(raw.reagents) == "table" then
+        for _, entry in ipairs(C.class[class] or {}) do
+            p.reagents[entry.id] = int(raw.reagents[entry.id], 0, C.maxTarget) or 0
+        end
+    end
+    if type(raw.custom) == "table" then
+        local ids = {}
+        for id, quantity in pairs(raw.custom) do
+            if int(id, 1, 2147483647) and int(quantity, 1, C.maxTarget) and not C.OwnReagent(class, id) then
+                ids[#ids+1] = id
+            end
+        end
+        table.sort(ids)
+        for i=1,math.min(#ids,C.maxCustom) do p.custom[ids[i]] = raw.custom[ids[i]] end
+    end
+    return p
+end
+
+function E.New(adapter, profile, onChange)
+    return setmetatable({
+        api=adapter, profile=profile, onChange=onChange or function() end,
+        visit=0, open=false, attempted=false, reserved=0,
+        running=false, token=0,
+    }, E)
+end
+
+function E:Notify() safe(self.onChange,self) end
+
+function E:Compatible()
+    return self.open and safe(self.api.Visible) == true and safe(self.api.InCombat) == false
+end
+
+function E:Open()
+    if self.open then return false end
+    self.token = self.token + 1
+    self.visit = self.visit + 1
+    self.open, self.attempted, self.running = true, false, false
+    self.reserved, self.pending, self.queue = 0, nil, nil
+    self.message = nil
+    self:Notify()
+    return true
+end
+
+function E:Stop(message)
+    if self.pending then
+        self.uncertain={id=self.pending.id,before=self.pending.before,units=self.pending.units}
+        message=(message or "Stopped.").." Previous purchase unconfirmed; verify bags before retry."
+    end
+    self.token = self.token + 1
+    self.running, self.pending, self.queue = false, nil, nil
+    self.message = message
+    self:Notify()
+end
+
+function E:ClearUncertain()
+    if self.running then return false end
+    self.uncertain=nil; self.attempted=true
+    self.message="Previous purchase acknowledged. Review a new preview."
+    self:Notify(); return true
+end
+
+function E:Close()
+    self.open = false
+    self:Stop("Merchant closed.")
+end
+
+local function compareRank(a,b)
+    if a.minLevel ~= b.minLevel then return a.minLevel > b.minLevel end
+    return a.itemLevel > b.itemLevel
+end
+
+local function sameOrBetter(a,b)
+    return a.minLevel == b.minLevel and a.itemLevel == b.itemLevel or compareRank(a,b)
+end
+
+local function metadata(api,id)
+    local m = safe(api.Item, id)
+    if type(m) ~= "table" or not str(m.name) or not int(m.minLevel,0,1000) or
+        not int(m.itemLevel,0,100000) or not int(m.classID,0,10000) or
+        not int(m.subclassID,0,10000) then return nil end
+    return m
+end
+
+function E:Offer(index, level)
+    local v = safe(self.api.Offer,index)
+    if type(v) ~= "table" then return nil,true end
+    if not str(v.name) or
+        not int(v.price,1,2147483647) or not int(v.pack,1,100000) or
+        not int(v.stock,-1,100000000) or not int(v.maxUnits,1,1000000) or
+        v.maxUnits < v.pack or not ordinary(v.extended) or v.extended ~= false or
+        not ordinary(v.currency) or v.currency ~= nil or not ordinary(v.spellID) or v.spellID ~= nil or
+        not ordinary(v.questStart) or v.questStart ~= false or
+        not ordinary(v.purchasable) or v.purchasable ~= true or
+        not ordinary(v.usable) or v.usable ~= true then
+        return nil
+    end
+    if v.stock ~= -1 and v.stock < v.pack then return nil end
+    if not int(v.id,1,2147483647) then return nil,true end
+    local m = metadata(self.api,v.id)
+    if not m then return nil,true end
+    if m.minLevel > level then return nil end
+    return {
+        id=v.id, name=m.name, index=index, price=v.price, pack=v.pack,
+        stock=v.stock, maxUnits=v.maxUnits, minLevel=m.minLevel,
+        itemLevel=m.itemLevel, category=C.Category(v.id,m.classID,m.subclassID),
+    }
+end
+
+local function available(offer)
+    return offer.stock == -1 and C.maxTarget or offer.stock
+end
+
+function E:Count(id)
+    return int(safe(self.api.Count,id),0,100000000)
+end
+
+-- Count same or better rank carried in bags. Existing lower-tier supplies
+-- remain untouched and do not block an intentional level-appropriate upgrade.
+-- Unknown bag metadata/counts prevent purchasing that family.
+function E:FamilyCount(category, chosen, level)
+    local ids = {}
+    for id in pairs(C[category] or {}) do ids[id] = true end
+    ids[chosen.id] = true
+    local carried = safe(self.api.BagIDs)
+    if type(carried) ~= "table" then return nil end
+    for _, id in ipairs(carried) do
+        if not int(id,1,2147483647) then return nil end
+        if not ids[id] then
+            local classID,subclassID=safe(self.api.ItemClass,id)
+            if not int(classID,0,10000) or not int(subclassID,0,10000) then return nil end
+            if C.Category(id,classID,subclassID)==category then ids[id]=true end
+        end
+    end
+    local total, better = 0, false
+    for id in pairs(ids) do
+        local count = self:Count(id)
+        if not count then return nil end
+        if count > 0 then
+            local m = metadata(self.api,id)
+            if not m then return nil end
+            if m.minLevel <= level and C.Category(id,m.classID,m.subclassID) == category and sameOrBetter(m,chosen) then
+                total = total + count
+                if compareRank(m,chosen) then better = true end
+            end
+        end
+    end
+    return total,better
+end
+
+local function fingerprint(plan)
+    local tokens = { tostring(plan.visit or 0), tostring(plan.total or 0), tostring(plan.cap or 0) }
+    for _, a in ipairs(plan.actions) do
+        tokens[#tokens+1] = table.concat({a.key,a.id,a.index,a.units,a.price,a.pack,a.count,a.target},":")
+    end
+    return table.concat(tokens,"|")
+end
+
+-- Preview is a bounded plan, not an instruction to spend. A later manual
+-- click must re-plan and match this fingerprint before any purchase.
+function E:Plan()
+    local plan = {rows={},actions={},total=0,visit=self.visit,cap=self.profile.cap}
+    if not self:Compatible() then plan.reason="Open a merchant outside combat."; plan.signature=fingerprint(plan); return plan end
+    local api, p = self.api,self.profile
+    if self.uncertain then
+        local count=self:Count(self.uncertain.id)
+        if count and count>=self.uncertain.before+self.uncertain.units then self.uncertain=nil
+        else
+            plan.reason="Previous purchase unconfirmed. Check your bags; /er resetpending acknowledges it."
+            plan.signature=fingerprint(plan)
+            return plan
+        end
+    end
+    local level = int(safe(api.Level),1,1000)
+    local class = str(safe(api.Class))
+    local funds = int(safe(api.Money),0,1000000000000)
+    local n = int(safe(api.NumOffers),0,1000)
+    if not level or not class or not funds or not n then
+        plan.reason="Merchant or player data unavailable; nothing will be bought."
+        plan.signature=fingerprint(plan)
+        return plan
+    end
+    local offers,byID={},{}
+    local loading=false
+    for i=1,n do
+        local o,missing=self:Offer(i,level)
+        if missing then loading=true end
+        if o then
+            offers[#offers+1]=o
+            if not byID[o.id] or (o.price*byID[o.id].pack < byID[o.id].price*o.pack) then
+                byID[o.id]=o
+            end
+        end
+    end
+    plan.loading=loading
+    if loading then plan.reason="Item data is loading; refresh for more offers." end
+    if n == 0 then plan.reason="This merchant has no visible items." end
+
+    local budget=math.max(0,math.min(funds,p.cap-self.reserved))
+    local used={}
+    local function add(key,label,target,offer,count,countCategory,unavailable)
+        local row={key=key,label=label,target=target,count=count,units=0,cost=0,
+            name=offer and offer.name or nil,status=unavailable}
+        plan.rows[#plan.rows+1]=row
+        if row.status then return end
+        if target <= 0 then row.status="Disabled"; return end
+        if not offer then row.status="Not available here"; return end
+        if used[offer.id] then row.status="Already covered by another target"; return end
+        used[offer.id]=true
+        if count == nil then row.status="Stock count unavailable"; return end
+        if count >= target then row.status="Stocked"; return end
+        local need=target-count
+        local packs=math.min(math.floor(need/offer.pack),math.floor(available(offer)/offer.pack),
+            math.floor(budget/offer.price))
+        if packs <= 0 then
+            row.status=need<offer.pack and "Vendor pack exceeds target" or "Spending cap / funds / stock"
+            return
+        end
+        local units=packs*offer.pack
+        local cost=packs*offer.price
+        row.units,row.cost,row.status=units,cost,"Ready"
+        if units<need then row.status="Partial (pack / funds / stock)" end
+        budget,plan.total=budget-cost,plan.total+cost
+        plan.actions[#plan.actions+1]={
+            key=key,id=offer.id,index=offer.index,name=offer.name,units=units,
+            price=offer.price,pack=offer.pack,count=count,target=target,
+            category=countCategory,cost=cost,minLevel=offer.minLevel,itemLevel=offer.itemLevel,
+            manual=false,
+        }
+    end
+    local function best(category)
+        local choice
+        for _, o in ipairs(offers) do
+            if o.category==category and (not choice or compareRank(o,choice) or
+                (o.minLevel==choice.minLevel and o.itemLevel==choice.itemLevel and o.price*choice.pack<choice.price*o.pack)) then
+                choice=o
+            end
+        end
+        return choice
+    end
+    local function family(key,label,category,target)
+        if target<=0 then add(key,label,target,nil,nil,nil,"Disabled"); return end
+        if not category then add(key,label,target,nil,nil,nil,"Select arrows or bullets / equip ranged weapon"); return end
+        local o=best(category)
+        if not o then add(key,label,target,nil,nil,category); return end
+        local count,better=self:FamilyCount(category,o,level)
+        if better then add(key,label,target,o,count,category,"Better tier already in bags"); return end
+        add(key,label,target,o,count,category)
+    end
+    family("food","Food","food",p.targets.food)
+    family("water","Water","water",p.targets.water)
+    local ammo=p.ammoMode=="auto" and safe(api.AmmoCategory) or p.ammoMode
+    if ammo~="arrows" and ammo~="bullets" then ammo=nil end
+    family("ammo","Ammo",ammo,p.targets.ammo)
+    for _, entry in ipairs(C.class[class] or {}) do
+        local t=p.reagents[entry.id] or 0
+        if t>0 then
+            if level<entry.level then add("r"..entry.id,entry.name,t,nil,nil,nil,"Below suggested class level")
+            else add("r"..entry.id,entry.name,t,byID[entry.id],self:Count(entry.id)) end
+        end
+    end
+    local ids={}
+    for id in pairs(p.custom) do ids[#ids+1]=id end
+    table.sort(ids)
+    for _, id in ipairs(ids) do
+        local m=metadata(api,id)
+        add("c"..id,m and m.name or ("Item #"..id),p.custom[id],byID[id],self:Count(id))
+    end
+    plan.signature=fingerprint(plan)
+    return plan
+end
+
+function E:Start(signature, automatic)
+    if self.running or not self:Compatible() then return false end
+    local plan=self:Plan()
+    if automatic and (self.attempted or not self.profile.auto or plan.loading) then return false end
+    self.attempted=true
+    if not automatic and signature~=plan.signature then
+        self.message="Merchant stock changed. Review the refreshed preview and click Buy again."
+        self:Notify()
+        return false
+    end
+    if #plan.actions==0 then self.message=plan.reason or "Nothing eligible to buy."; self:Notify(); return false end
+    -- Require the asynchronous confirmation mechanism before spending.
+    if type(self.api.After)~="function" or type(self.api.Buy)~="function" then
+        self.message="Purchase API unavailable."; self:Notify(); return false
+    end
+    self.queue=plan.actions
+    self.running=true
+    self.message="Restocking..."
+    self.token=self.token+1
+    self:Notify()
+    self:Step(self.token)
+    return true
+end
+
+function E:Schedule(token)
+    local ok = safe(self.api.After,0.25,function() self:Step(token) end)
+    if ok~=true then self:Stop("Purchase confirmation timer unavailable. Stopped.") end
+end
+
+function E:Step(token)
+    if token~=self.token or not self.running then return end
+    if not self:Compatible() then self:Stop("Merchant closed or combat began. Stopped."); return end
+    local pending=self.pending
+    if pending then
+        local count=self:Count(pending.id)
+        if count and count>=pending.before+pending.units then
+            self.pending=nil
+            pending.action.units=pending.action.units-pending.units
+            if pending.action.units<=0 then table.remove(self.queue,1) end
+        else
+            pending.waits=pending.waits+1
+            if pending.waits>=12 then
+                self:Stop("Purchase was not confirmed. No retry; check your bags.")
+            else self:Schedule(token) end
+            return
+        end
+    end
+    local a=self.queue[1]
+    if not a then self:Stop("Restock complete."); return end
+    local level=int(safe(self.api.Level),1,1000)
+    local funds=int(safe(self.api.Money),0,1000000000000)
+    if not level or not funds then self:Stop("Player data unavailable. Stopped."); return end
+    local o=self:Offer(a.index,level)
+    if not o or o.id~=a.id or o.price~=a.price or o.pack~=a.pack or o.minLevel~=a.minLevel or o.itemLevel~=a.itemLevel then
+        self:Stop("Merchant offer changed. Review a new preview."); return
+    end
+    local count,better
+    if a.category then
+        count,better=self:FamilyCount(a.category,o,level)
+    else count=self:Count(a.id) end
+    local before=self:Count(a.id)
+    if not count or not before or better then self:Stop("Stock changed or unavailable. Stopped."); return end
+    local capLeft=math.max(0,self.profile.cap-self.reserved)
+    local packs=math.min(math.floor(a.units/o.pack),math.floor(math.max(0,a.target-count)/o.pack),
+        math.floor(available(o)/o.pack),math.floor(o.maxUnits/o.pack),
+        math.floor(math.min(funds,capLeft)/o.price))
+    if packs<=0 then
+        if count>=a.target then table.remove(self.queue,1); self:Schedule(token)
+        else self:Stop("Target, stock or spending limit reached. Stopped.") end
+        return
+    end
+    local units,cost=packs*o.pack,packs*o.price
+    -- Reserve entire cost at dispatch, even if the purchase later fails.
+    self.reserved=self.reserved+cost
+    self.pending={id=a.id,before=before,units=units,waits=0,action=a}
+    local result=safe(self.api.Buy,o.index,units)
+    if result~=true then self:Stop("Purchase could not be sent. Check your bags."); return end
+    self:Notify()
+    self:Schedule(token)
+end
