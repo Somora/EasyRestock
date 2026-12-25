@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Docked panel now follows a moving or scaled merchant without reciprocal anchors; drag to detach or toggle Follow vendor to reconnect.
+- Three instantly selectable and per-character saved themes: Dark teal, Classic gold and High contrast.
+
 ## 0.1.1 — beta
 
 - Wait briefly for merchant geometry before displaying the panel, avoiding a temporary centered position with delayed merchant skins.

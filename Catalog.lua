@@ -83,7 +83,7 @@ end
 
 function C.Defaults(class)
     return {
-        version=1, auto=false, cap=10000, ammoMode="auto",
+        version=1, auto=false, cap=10000, ammoMode="auto", theme="teal",
         targets={food=20, water=(class == "WARRIOR" or class == "ROGUE") and 0 or 20,
             ammo=class == "HUNTER" and 200 or 0},
         reagents={}, custom={},

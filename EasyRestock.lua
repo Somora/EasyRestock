@@ -116,16 +116,45 @@ local pendingPanelVisit
 local page=1
 local ROWS, WIDTH=5,374
 local draft,dirty,updating=nil,false,false
-local refresh,switch
-local colors={
-    bg={0.075,0.085,0.10,1}, card={0.12,0.135,0.15,1},
-    hover={0.19,0.23,0.25,1}, edge={0.25,0.29,0.31,1},
-    teal={0.20,0.66,0.58,1}, active={0.12,0.35,0.32,1},
-    text={0.94,0.96,0.96,1}, muted={0.68,0.73,0.76,1},
-    amber={1,0.78,0.40,1},
+local refresh,switch,positionPanel,updateDockLabel
+local themeNames={teal="Dark teal",classic="Classic gold",contrast="High contrast"}
+local themeNext={teal="classic",classic="contrast",contrast="teal"}
+local palettes={
+    teal={
+        bg={0.075,0.085,0.10,1}, card={0.12,0.135,0.15,1},
+        hover={0.19,0.23,0.25,1}, edge={0.25,0.29,0.31,1},
+        teal={0.20,0.66,0.58,1}, active={0.12,0.35,0.32,1},
+        text={0.94,0.96,0.96,1}, muted={0.68,0.73,0.76,1},
+        amber={1,0.78,0.40,1}, outline={0,0,0,0}, onHex="6de0bd", offHex="b3bbc1",
+    },
+    classic={
+        bg={0.12,0.09,0.06,1}, card={0.22,0.17,0.10,1},
+        hover={0.36,0.26,0.10,1}, edge={0.56,0.37,0.12,1},
+        teal={1,0.78,0.35,1}, active={0.48,0.20,0.09,1},
+        text={1,0.93,0.76,1}, muted={0.85,0.75,0.59,1},
+        amber={1,0.52,0.27,1}, outline={0.66,0.46,0.17,1}, onHex="ffd77a", offHex="d4c2a4",
+    },
+    contrast={
+        bg={0.015,0.025,0.045,1}, card={0.07,0.11,0.18,1},
+        hover={0.17,0.29,0.45,1}, edge={0.44,0.63,0.82,1},
+        teal={0.51,0.83,1,1}, active={0.10,0.29,0.57,1},
+        text={1,1,1,1}, muted={0.82,0.91,1,1},
+        amber={1,0.86,0.35,1}, outline={0.44,0.63,0.82,1}, onHex="82d4ff", offHex="d1e8ff",
+    },
 }
-local function color(o,c) o:SetTextColor(unpack(colors[c])) end
-local function fill(o,c) o:SetColorTexture(unpack(colors[c])) end
+local colors=palettes.teal
+local textStyles,textureStyles={},{}
+local function color(o,c)
+    textStyles[o]=c; o:SetTextColor(unpack(colors[c]))
+end
+local function fill(o,c)
+    textureStyles[o]=c; o:SetColorTexture(unpack(colors[c]))
+end
+local function applyTheme(theme)
+    colors=palettes[theme] or palettes.teal
+    for o,c in pairs(textStyles) do o:SetTextColor(unpack(colors[c])) end
+    for o,c in pairs(textureStyles) do o:SetColorTexture(unpack(colors[c])) end
+end
 local function box(parent,c,layer)
     local t=parent:CreateTexture(nil,layer or "BACKGROUND")
     t:SetAllPoints(parent); fill(t,c); return t
@@ -177,7 +206,7 @@ end
 local function edit(parent,x,y,w,h)
     local e=CreateFrame("EditBox",nil,parent)
     place(e,parent,x,y,w,h); box(e,"card")
-    e:SetFontObject(GameFontHighlight); e:SetAutoFocus(false)
+    e:SetFontObject(GameFontHighlight); color(e,"text"); e:SetAutoFocus(false)
     e:SetTextInsets(7,7,0,0)
     e:SetScript("OnEscapePressed",function(self) self:ClearFocus() end)
     return e
@@ -264,12 +293,33 @@ local function createUI()
     frame=CreateFrame("Frame","EasyRestockFrame",UIParent)
     frame:SetSize(WIDTH,405); frame:SetFrameStrata("DIALOG"); frame:SetClampedToScreen(true)
     frame:EnableMouse(true); frame:SetMovable(true)
+    applyTheme(profile.theme)
     box(frame,"bg")
     local line=frame:CreateTexture(nil,"ARTWORK"); place(line,frame,0,0,WIDTH,3); fill(line,"teal")
+    local leftEdge=frame:CreateTexture(nil,"ARTWORK")
+    leftEdge:SetPoint("TOPLEFT",frame,"TOPLEFT",0,-3);leftEdge:SetPoint("BOTTOMLEFT",frame,"BOTTOMLEFT",0,0);leftEdge:SetWidth(2);fill(leftEdge,"outline")
+    local rightEdge=frame:CreateTexture(nil,"ARTWORK")
+    rightEdge:SetPoint("TOPRIGHT",frame,"TOPRIGHT",0,-3);rightEdge:SetPoint("BOTTOMRIGHT",frame,"BOTTOMRIGHT",0,0);rightEdge:SetWidth(2);fill(rightEdge,"outline")
+    local bottomEdge=frame:CreateTexture(nil,"ARTWORK")
+    bottomEdge:SetPoint("BOTTOMLEFT",frame,"BOTTOMLEFT");bottomEdge:SetPoint("BOTTOMRIGHT",frame,"BOTTOMRIGHT");bottomEdge:SetHeight(2);fill(bottomEdge,"outline")
     local header=CreateFrame("Frame",nil,frame); place(header,frame,0,3,WIDTH-45,39)
     header:EnableMouse(true); header:RegisterForDrag("LeftButton")
-    header:SetScript("OnDragStart",function() frame:StartMoving() end)
-    header:SetScript("OnDragStop",function() frame:StopMovingOrSizing(); frame.userMoved=true end)
+    header:SetScript("OnDragStart",function()
+        -- Stop tracking before StartMoving, not after, so dragging never fights the vendor.
+        frame.userMoved=true; frame.docked=false; frame.anchorX=nil;frame.anchorY=nil
+        updateDockLabel()
+        frame:StartMoving()
+    end)
+    header:SetScript("OnDragStop",function() frame:StopMovingOrSizing() end)
+    frame:SetScript("OnUpdate",function(self,elapsed)
+        if not engine or not engine.open or self.userMoved or not self.docked then return end
+        self.followElapsed=(self.followElapsed or 0)+elapsed
+        if self.followElapsed<1/30 then return end
+        self.followElapsed=0
+        -- Only move when the actual screen-relative merchant coordinates changed.
+        -- Invalid transient geometry never clears an already valid anchor.
+        positionPanel(true)
+    end)
     label(header,"EasyRestock",13,10,250,"GameFontNormalLarge")
     frame.close=button(frame,"×",WIDTH-38,8,28,28)
     frame.close:SetScript("OnClick",closePanel)
@@ -375,12 +425,36 @@ local function createUI()
         page=math.max(1,math.ceil(itemIndex/ROWS));refresh()
     end)
     frame.custom:SetScript("OnEnterPressed",function() frame.customAdd:Click() end)
-    frame.settingsStatus=label(frame,"",13,437,348)
-    frame.save=button(frame,"Save targets",12,458,238,30,true)
-    frame.discard=button(frame,"Discard",254,458,108,30)
+    frame.theme=button(frame,"Style: "..themeNames[profile.theme],12,437,186,29)
+    frame.theme:SetScript("OnClick",function()
+        profile.theme=themeNext[profile.theme] or "teal"
+        applyTheme(profile.theme)
+        frame.theme:SetText("Style: "..themeNames[profile.theme])
+        frame.settingsStatus:SetText(dirty and "Style saved. Save targets to apply other changes." or "Style saved. Click again to try another.")
+        color(frame.settingsStatus,dirty and "amber" or "muted")
+    end)
+    frame.dock=button(frame,"Follow vendor: ON",202,437,160,29)
+    frame.dock:SetScript("OnClick",function()
+        if frame.userMoved then
+            frame.userMoved=false;frame.docked=true;frame.anchorX=nil;frame.anchorY=nil
+            if engine.open then positionPanel(true) end
+        else
+            frame.userMoved=true;frame.docked=false;frame.anchorX=nil;frame.anchorY=nil
+        end
+        updateDockLabel()
+    end)
+    frame.settingsStatus=label(frame,"",13,475,348)
+    frame.save=button(frame,"Save targets",12,496,238,30,true)
+    frame.discard=button(frame,"Discard",254,496,108,30)
     frame.save:SetScript("OnClick",saveDraft)
     frame.discard:SetScript("OnClick",function() newDraft();refresh() end)
     frame:Hide(); return frame
+end
+
+updateDockLabel=function()
+    if not frame or not frame.dock then return end
+    frame.dock:SetText(frame.userMoved and "Follow vendor: OFF" or "Follow vendor: ON")
+    frame.dock.active=not frame.userMoved;frame.dock:paint()
 end
 
 switch=function(newMode)
@@ -424,7 +498,7 @@ refresh=function()
                 or #raw.actions==0 and "Nothing to buy here. Review item status or your targets."
                 or "Ready to restock. Review the list before buying."
         end
-        frame.info:SetText((profile.auto and "|cff6de0bdAuto ON|r" or "|cffb3bbc1Auto OFF|r").." · Limit "..money(profile.cap).."\n"..msg)
+        frame.info:SetText((profile.auto and "|cff"..colors.onHex.."Auto ON|r" or "|cff"..colors.offHex.."Auto OFF|r").." · Limit "..money(profile.cap).."\n"..msg)
     end
     local pages=math.max(1,math.ceil(#rows/ROWS))
     page=math.max(1,math.min(page,pages))
@@ -439,9 +513,10 @@ refresh=function()
         {frame.total,13,344},{frame.buy,12,374},{frame.rescan,198,374},{frame.stop,282,374},
         {frame.ammo,218,307},{frame.capTitle,13,348},{frame.capInput,138,340},{frame.auto,218,340},
         {frame.customHint,13,380},{frame.custom,12,399},{frame.customAdd,259,399},
-        {frame.settingsStatus,13,437},{frame.save,12,458},{frame.discard,254,458},
+        {frame.theme,12,437},{frame.dock,202,437},
+        {frame.settingsStatus,13,475},{frame.save,12,496},{frame.discard,254,496},
     }) do move(v[1],v[2],v[3]) end
-    frame:SetSize(WIDTH,(settings and 500 or 416)-shift)
+    frame:SetSize(WIDTH,(settings and 538 or 416)-shift)
     frame.preview.active=not settings;frame.preview:paint()
     frame.settings.active=settings;frame.settings:paint(); frame.settings:SetEnabled(not engine.running)
     frame.page:SetText(string.format("%d–%d / %d",#rows>0 and (page-1)*ROWS+1 or 0,math.min(page*ROWS,#rows),#rows))
@@ -475,12 +550,13 @@ refresh=function()
         end
     end
     for _,w in ipairs({frame.total,frame.buy,frame.rescan,frame.stop}) do w:SetShown(not settings) end
-    for _,w in ipairs({frame.capTitle,frame.capInput,frame.auto,frame.ammo,frame.customHint,frame.custom,frame.customAdd,frame.settingsStatus,frame.save,frame.discard}) do w:SetShown(settings) end
+    for _,w in ipairs({frame.capTitle,frame.capInput,frame.auto,frame.ammo,frame.customHint,frame.custom,frame.customAdd,frame.theme,frame.dock,frame.settingsStatus,frame.save,frame.discard}) do w:SetShown(settings) end
     if settings then
         if not frame.capInput:HasFocus() then frame.capInput:SetText(draft.cap) end
         frame.auto:SetText("Auto: "..(draft.auto and "ON" or "OFF"))
         frame.auto.active=draft.auto;frame.auto:paint()
         frame.ammo:SetText("Ammo: "..draft.ammo)
+        frame.theme:SetText("Style: "..themeNames[profile.theme]);updateDockLabel()
         frame.settingsStatus:SetText(dirty and "Unsaved changes · Save targets to apply." or "Auto buys only on future visits, within your limit.")
         color(frame.settingsStatus,dirty and "amber" or "muted")
         for _,w in ipairs({frame.auto,frame.ammo,frame.capInput,frame.custom,frame.customAdd}) do w:SetEnabled(not engine.running) end
@@ -497,7 +573,7 @@ end
 local function finite(value)
     return ordinary(value) and type(value)=="number" and value==value and math.abs(value)<math.huge
 end
-local function positionPanel(requireMerchant)
+positionPanel=function(requireMerchant)
     if frame.userMoved then return true end
     -- Anchor to UIParent only: avoid reciprocal anchors with merchant skins.
     local rootScale=safe(UIParent.GetEffectiveScale,UIParent)
@@ -516,12 +592,20 @@ local function positionPanel(requireMerchant)
         if not finite(x) or not finite(top*ratio) or not finite(left*ratio) then return false end
         if x+WIDTH>width and left*ratio-WIDTH-8>=0 then x=left*ratio-WIDTH-8 end
         x=math.max(0,math.min(x,width-WIDTH))
-        frame:ClearAllPoints()
-        frame:SetPoint("TOPLEFT",UIParent,"BOTTOMLEFT",x,math.min(height,top*ratio))
+        -- Root-relative screen coordinates are independent of any merchant skin.
+        -- Keep a stable anchor unless the merchant actually moved/scaled.
+        local y=math.min(height,top*ratio)
+        frame.docked=true
+        if frame.anchorX~=x or frame.anchorY~=y then
+            frame:ClearAllPoints()
+            frame:SetPoint("TOPLEFT",UIParent,"BOTTOMLEFT",x,y)
+            frame.anchorX=x;frame.anchorY=y
+        end
         return true
     end
     if requireMerchant then return false end
     -- The centered fallback is only for a deliberate slash-command open.
+    frame.docked=false;frame.anchorX=nil;frame.anchorY=nil
     frame:ClearAllPoints()
     frame:SetPoint("CENTER",UIParent,"CENTER")
     return true
@@ -605,6 +689,7 @@ events:SetScript("OnEvent",function(_,event,arg)
         if not engine:Open() then return end
         createUI()
         frame:Hide()
+        if not frame.userMoved then frame.anchorX=nil;frame.anchorY=nil;frame.docked=false end
         pendingPanelVisit=engine.visit
         openVendorPanel(engine.visit,0)
     elseif engine and event=="MERCHANT_CLOSED" then

@@ -264,8 +264,10 @@ function methods:UserText(text)
     self.text=text
     if self.scripts.OnTextChanged then self.scripts.OnTextChanged(self,true) end
 end
-function methods:SetPoint(...) self.point={...} end
+function methods:SetPoint(...) self.point={...}; self.pointCalls=(self.pointCalls or 0)+1 end
 function methods:ClearAllPoints() self.point=nil end
+function methods:SetColorTexture(...) self.rgba={...} end
+function methods:SetTextColor(...) self.textRGBA={...} end
 function methods:SetSize(w,h) self.width=w;self.height=h end
 function methods:GetWidth() return self.width end
 function methods:GetHeight() return self.height end
@@ -289,7 +291,7 @@ function methods:CreateTexture() return CreateFrame("Texture") end
 local function new(kind,name)
     local f=setmetatable({kind=kind,scripts={},events={},shown=true,enabled=true},{__index=function(_,k)
         if methods[k] then return methods[k] end
-        if k=="userMoved" or k=="left" or k=="right" or k=="top" or k=="bottom" or k=="shows" or k=="point" or k=="scale" or k=="active" or k=="over" or k=="focus" then return nil end
+        if k=="userMoved" or k=="left" or k=="right" or k=="top" or k=="bottom" or k=="shows" or k=="point" or k=="pointCalls" or k=="followElapsed" or k=="docked" or k=="anchorX" or k=="anchorY" or k=="scale" or k=="active" or k=="over" or k=="focus" then return nil end
         return function() end
     end})
     objects[#objects+1]=f
@@ -530,6 +532,94 @@ class AddonEntryTests(unittest.TestCase):
         MerchantFrame.right=500
         SlashCmdList.EASYRESTOCK("preview")
         assert(EasyRestockFrame:IsShown() and EasyRestockFrame.point[4]==508)
+        ''')
+
+    def test_follow_moves_with_merchant_scaling_and_avoids_reanchors(self):
+        self._entry(r'''
+        local ER=...
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        Mock.fire(ER,"MERCHANT_SHOW"); Mock.drain()
+        local f=EasyRestockFrame; local ticks=f.scripts.OnUpdate
+        assert(f.docked and f.point[2]==UIParent and f.point[4]==508 and f.point[5]==900)
+        local calls=f.pointCalls
+        ticks(f,0.04);assert(f.pointCalls==calls)
+        MerchantFrame.right=800;MerchantFrame.left=400;MerchantFrame.top=800
+        ticks(f,0.04)
+        assert(f.point[4]==808 and f.point[5]==800 and f.point[2]==UIParent and f.pointCalls==calls+1)
+        MerchantFrame.scale=0.8;UIParent.scale=1.2
+        ticks(f,0.04)
+        assert(math.abs(f.point[4]-(800*0.8/1.2+8))<0.0001)
+        assert(math.abs(f.point[5]-(800*0.8/1.2))<0.0001)
+        local x,y=f.point[4],f.point[5];calls=f.pointCalls
+        MerchantFrame.right=nil;ticks(f,0.04)
+        assert(f.point[4]==x and f.point[5]==y and f.pointCalls==calls and f:IsShown())
+        MerchantFrame.scale=1;UIParent.scale=1
+        MerchantFrame.left=1400;MerchantFrame.right=1900
+        ticks(f,0.04)
+        assert(f.point[4]==1018 and f.shows==1)
+        Mock.fire(ER,"MERCHANT_CLOSED"); MerchantFrame.right=1600
+        calls=f.pointCalls;ticks(f,0.04); assert(f.pointCalls==calls)
+        assert(#Mock.purchases==0)
+        ''')
+
+    def test_manual_drag_detaches_and_follow_toggle_reattaches(self):
+        self._entry(r'''
+        local ER=...
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        Mock.fire(ER,"MERCHANT_SHOW");Mock.drain()
+        local f=EasyRestockFrame
+        local header
+        for _,w in ipairs(Mock.objects) do if w.scripts.OnDragStart then header=w;break end end
+        assert(header)
+        header.scripts.OnDragStart()
+        assert(f.userMoved and not f.docked)
+        f:SetPoint("TOPLEFT",UIParent,"BOTTOMLEFT",100,500)
+        MerchantFrame.right=700
+        f.scripts.OnUpdate(f,0.1); assert(f.point[4]==100)
+        header.scripts.OnDragStop()
+        f.settings:Click()
+        assert(f.dock:GetText()=="Follow vendor: OFF")
+        f.dock:Click();assert(f.docked and not f.userMoved and f.point[4]==708)
+        assert(f.dock:GetText()=="Follow vendor: ON")
+        MerchantFrame.right=800;f.scripts.OnUpdate(f,0.1);assert(f.point[4]==808)
+        f.dock:Click()
+        MerchantFrame.right=900;f.scripts.OnUpdate(f,0.1);assert(f.point[4]==808)
+        Mock.fire(ER,"MERCHANT_CLOSED")
+        Mock.fire(ER,"MERCHANT_SHOW");Mock.drain()
+        assert(f.point[4]==808 and f.userMoved and #Mock.purchases==0)
+        ''')
+
+    def test_style_cycles_and_persists_without_editing_targets_or_spending(self):
+        self._entry(r'''
+        local ER=...
+        EasyRestockDB={theme="classic",targets={food=17,water=12,ammo=200}}
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        assert(EasyRestockDB.theme=="classic" and EasyRestockDB.targets.food==17)
+        Mock.fire(ER,"MERCHANT_SHOW");Mock.drain()
+        local f=EasyRestockFrame
+        f.settings:Click()
+        assert(f.theme:IsShown() and f.theme:GetText()=="Style: Classic gold")
+        local classicR=f.settings.bg.rgba[1]
+        f.rows[1].input:UserText("35")
+        f.theme:Click()
+        assert(EasyRestockDB.theme=="contrast" and f.theme:GetText()=="Style: High contrast")
+        assert(f.settings.bg.rgba[1]~=classicR and EasyRestockDB.targets.food==17)
+        assert(f.rows[1].input:GetText()=="35" and f.save:IsEnabled())
+        f.discard:Click()
+        assert(f.rows[1].input:GetText()=="17" and EasyRestockDB.theme=="contrast")
+        f.theme:Click()
+        assert(EasyRestockDB.theme=="teal")
+        f.theme:Click()
+        assert(EasyRestockDB.theme=="classic")
+        f.preview:Click()
+        assert(not f.theme:IsShown() and not f.dock:IsShown() and #Mock.purchases==0)
+        Mock.fire(ER,"MERCHANT_CLOSED")
+        Mock.fire(ER,"MERCHANT_SHOW")
+        f.settings:Click()
+        assert(f.theme:GetText()=="Style: Classic gold")
+        assert(ER.NormalizeProfile(EasyRestockDB,"HUNTER").theme=="classic")
+        assert(ER.NormalizeProfile({theme="invalid"},"HUNTER").theme=="teal")
+        assert(ER.NormalizeProfile(nil,"HUNTER").theme=="teal")
         ''')
 
 
