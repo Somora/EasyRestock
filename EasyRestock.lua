@@ -117,8 +117,8 @@ local page=1
 local ROWS, WIDTH=5,374
 local draft,dirty,updating=nil,false,false
 local refresh,switch,positionPanel,updateDockLabel
-local themeNames={teal="Dark teal",classic="Classic gold",contrast="High contrast"}
-local themeNext={teal="classic",classic="contrast",contrast="teal"}
+local themeNames={teal="Dark teal",classic="Classic gold",contrast="High contrast",wow="Classic WoW",class="Class colored"}
+local themeNext={teal="classic",classic="contrast",contrast="wow",wow="class",class="teal"}
 local palettes={
     teal={
         bg={0.075,0.085,0.10,1}, card={0.12,0.135,0.15,1},
@@ -141,19 +141,126 @@ local palettes={
         text={1,1,1,1}, muted={0.82,0.91,1,1},
         amber={1,0.86,0.35,1}, outline={0.44,0.63,0.82,1}, onHex="82d4ff", offHex="d1e8ff",
     },
+    wow={
+        bg={0.075,0.055,0.035,1}, card={0.10,0.073,0.045,0.95},
+        hover={0.35,0.21,0.10,1}, edge={0.48,0.32,0.16,1},
+        teal={1,0.82,0.28,1}, active={0.38,0.12,0.06,1},
+        text={1,0.96,0.84,1}, buttonText={1,0.82,0,1}, title={1,0.82,0,1},
+        muted={0.80,0.75,0.65,1}, amber={1,0.70,0.32,1},
+        outline={0.62,0.43,0.20,1}, onHex="ffdb62", offHex="c7bfa8",
+    },
 }
+
+local function component(v)
+    return ordinary(v) and type(v)=="number" and v==v and v>=0 and v<=1
+end
+local function classRGB(c)
+    if ordinary(c) and type(c)=="table" and component(c.r) and component(c.g) and component(c.b) then
+        return c.r,c.g,c.b
+    end
+end
+local function classPalette()
+    local class=str(api.Class())
+    local candidate=class and C_ClassColor and safe(C_ClassColor.GetClassColor,class)
+    local r,g,b=classRGB(candidate)
+    if not r and type(class)=="string" and RAID_CLASS_COLORS then
+        r,g,b=classRGB(RAID_CLASS_COLORS[class])
+    end
+    if not r then return palettes.teal end
+
+    local function tint(base,strength)
+        return {base+r*strength,base+g*strength,base+b*strength,1}
+    end
+    -- Keep large surfaces dark and small text bright even for darker class
+    -- colors (for example shaman blue). Only decorative accents use raw RGB.
+    local accent=tint(0.54,0.46)
+    return {
+        bg=tint(0.035,0.085), card=tint(0.07,0.12),
+        hover=tint(0.13,0.22), edge=tint(0.16,0.58),
+        teal=accent, stripe={r,g,b,1}, active=tint(0.09,0.26),
+        text={0.97,0.97,0.97,1}, title=accent, muted=tint(0.72,0.15),
+        amber={1,0.79,0.43,1}, outline=tint(0.10,0.75),
+        onHex=string.format("%02x%02x%02x",math.floor(accent[1]*255+0.5),
+            math.floor(accent[2]*255+0.5),math.floor(accent[3]*255+0.5)),
+        offHex="d0d4da",
+    }
+end
+
+local activeTheme="teal"
 local colors=palettes.teal
-local textStyles,textureStyles={},{}
+local textStyles,textureStyles,nativeSurfaces,nativeButtons={},{},{},{}
+local function paletteColor(c)
+    return colors[c] or (c=="stripe" and colors.teal) or colors.text
+end
 local function color(o,c)
-    textStyles[o]=c; o:SetTextColor(unpack(colors[c]))
+    textStyles[o]=c; o:SetTextColor(unpack(paletteColor(c)))
 end
 local function fill(o,c)
-    textureStyles[o]=c; o:SetColorTexture(unpack(colors[c]))
+    textureStyles[o]=c; o:SetColorTexture(unpack(paletteColor(c)))
 end
+
+-- Built-in game art, not a reskinned copy of another addon's UI.
+-- Native backdrops are optional: retain the opaque palette on clients
+-- where the backdrop template is not available.
+local classicBackdrop={
+    bgFile="Interface\\DialogFrame\\UI-DialogBox-Background",
+    edgeFile="Interface\\DialogFrame\\UI-DialogBox-Border",
+    tile=true, tileSize=32, edgeSize=18,
+    insets={left=5,right=5,top=5,bottom=5},
+}
+local classicInputBackdrop={
+    bgFile="Interface\\Tooltips\\UI-Tooltip-Background",
+    edgeFile="Interface\\Tooltips\\UI-Tooltip-Border",
+    tile=true, tileSize=16, edgeSize=12,
+    insets={left=3,right=3,top=3,bottom=3},
+}
+local function backdropTemplate()
+    return BackdropTemplateMixin and "BackdropTemplate" or nil
+end
+local function styleSurface(s)
+    local native=activeTheme=="wow" and type(s.frame.SetBackdrop)=="function"
+    if native then
+        s.frame:SetBackdrop(s.panel and classicBackdrop or classicInputBackdrop)
+        if s.panel then s.frame:SetBackdropColor(1,1,1,1)
+        else s.frame:SetBackdropColor(0.12,0.08,0.045,1) end
+        s.frame:SetBackdropBorderColor(1,0.89,0.65,1)
+    elseif s.native then
+        s.frame:SetBackdrop(nil)
+    end
+    s.native=native
+    for _,art in ipairs(s.flat) do art:SetShown(not native) end
+end
+local function addSurface(o,flat,panel)
+    local s={frame=o,flat=flat,panel=panel}
+    nativeSurfaces[#nativeSurfaces+1]=s
+    styleSurface(s)
+end
+
+local nativeButtonArt={
+    card="Interface\\Buttons\\UI-Panel-Button-Up",
+    hover="Interface\\Buttons\\UI-Panel-Button-Up",
+    active="Interface\\Buttons\\UI-Panel-Button-Down",
+    bg="Interface\\Buttons\\UI-Panel-Button-Disabled",
+}
+local function styleButtonArt(b)
+    local native=activeTheme=="wow"
+    b.bg:SetShown(not native)
+    local role=textureStyles[b.bg] or "card"
+    local path=nativeButtonArt[role] or nativeButtonArt.card
+    for _,t in ipairs(b.nativeArt) do
+        t:SetShown(native)
+        if native then t:SetTexture(path) end
+    end
+    b.nativeHighlight:SetShown(native and b:IsEnabled() and b.over==true)
+end
+
 local function applyTheme(theme)
-    colors=palettes[theme] or palettes.teal
-    for o,c in pairs(textStyles) do o:SetTextColor(unpack(colors[c])) end
-    for o,c in pairs(textureStyles) do o:SetColorTexture(unpack(colors[c])) end
+    activeTheme=themeNames[theme] and theme or "teal"
+    colors=activeTheme=="class" and classPalette() or palettes[activeTheme] or palettes.teal
+    for o,c in pairs(textStyles) do o:SetTextColor(unpack(paletteColor(c))) end
+    for o,c in pairs(textureStyles) do o:SetColorTexture(unpack(paletteColor(c))) end
+    for _,s in ipairs(nativeSurfaces) do styleSurface(s) end
+    for _,b in ipairs(nativeButtons) do styleButtonArt(b) end
 end
 local function box(parent,c,layer)
     local t=parent:CreateTexture(nil,layer or "BACKGROUND")
@@ -190,22 +297,41 @@ local function button(parent,text,x,y,w,h,primary)
     local b=CreateFrame("Button",nil,parent)
     place(b,parent,x,y,w,h)
     b.bg=box(b,primary and "active" or "card")
+    -- Three pieces preserve the bevel/corners on both small paging buttons
+    -- and wide purchase buttons. The classic client art occupies 80x22
+    -- pixels of its 128x32 texture.
+    local left=b:CreateTexture(nil,"ARTWORK")
+    left:SetPoint("TOPLEFT"); left:SetPoint("BOTTOMLEFT"); left:SetWidth(8)
+    left:SetTexCoord(0,8/128,0,22/32)
+    local right=b:CreateTexture(nil,"ARTWORK")
+    right:SetPoint("TOPRIGHT"); right:SetPoint("BOTTOMRIGHT"); right:SetWidth(8)
+    right:SetTexCoord(72/128,80/128,0,22/32)
+    local middle=b:CreateTexture(nil,"ARTWORK")
+    middle:SetPoint("TOPLEFT",left,"TOPRIGHT"); middle:SetPoint("BOTTOMRIGHT",right,"BOTTOMLEFT")
+    middle:SetTexCoord(8/128,72/128,0,22/32)
+    b.nativeArt={left,middle,right}
+    b.nativeHighlight=b:CreateTexture(nil,"ARTWORK",nil,1)
+    b.nativeHighlight:SetAllPoints(b)
+    b.nativeHighlight:SetTexture("Interface\\Buttons\\UI-Panel-Button-Highlight")
+    b.nativeHighlight:SetTexCoord(0,80/128,0,22/32); b.nativeHighlight:SetBlendMode("ADD")
+    nativeButtons[#nativeButtons+1]=b
     local fs=b:CreateFontString(nil,"OVERLAY","GameFontHighlight")
-    fs:SetAllPoints(b); b:SetFontString(fs); b:SetText(text); color(fs,"text")
+    fs:SetAllPoints(b); b:SetFontString(fs); b:SetText(text); color(fs,"buttonText")
     local function paint(self)
         fill(self.bg,not self:IsEnabled() and "bg" or self.over and "hover" or
             (self.active or primary) and "active" or "card")
-        color(fs,self:IsEnabled() and "text" or "muted")
+        color(fs,self:IsEnabled() and "buttonText" or "muted")
+        styleButtonArt(self)
     end
     b:SetScript("OnEnter",function(self) self.over=true; paint(self) end)
     b:SetScript("OnLeave",function(self) self.over=false; paint(self) end)
     b:SetScript("OnEnable",paint); b:SetScript("OnDisable",paint)
-    b.paint=paint
+    b.paint=paint; paint(b)
     return b
 end
 local function edit(parent,x,y,w,h)
-    local e=CreateFrame("EditBox",nil,parent)
-    place(e,parent,x,y,w,h); box(e,"card")
+    local e=CreateFrame("EditBox",nil,parent,backdropTemplate())
+    place(e,parent,x,y,w,h); addSurface(e,{box(e,"card")})
     e:SetFontObject(GameFontHighlight); color(e,"text"); e:SetAutoFocus(false)
     e:SetTextInsets(7,7,0,0)
     e:SetScript("OnEscapePressed",function(self) self:ClearFocus() end)
@@ -290,18 +416,19 @@ local function closePanel()
 end
 local function createUI()
     if frame then return frame end
-    frame=CreateFrame("Frame","EasyRestockFrame",UIParent)
+    frame=CreateFrame("Frame","EasyRestockFrame",UIParent,backdropTemplate())
     frame:SetSize(WIDTH,405); frame:SetFrameStrata("DIALOG"); frame:SetClampedToScreen(true)
     frame:EnableMouse(true); frame:SetMovable(true)
     applyTheme(profile.theme)
-    box(frame,"bg")
-    local line=frame:CreateTexture(nil,"ARTWORK"); place(line,frame,0,0,WIDTH,3); fill(line,"teal")
+    local background=box(frame,"bg")
+    local line=frame:CreateTexture(nil,"ARTWORK"); place(line,frame,0,0,WIDTH,3); fill(line,"stripe")
     local leftEdge=frame:CreateTexture(nil,"ARTWORK")
     leftEdge:SetPoint("TOPLEFT",frame,"TOPLEFT",0,-3);leftEdge:SetPoint("BOTTOMLEFT",frame,"BOTTOMLEFT",0,0);leftEdge:SetWidth(2);fill(leftEdge,"outline")
     local rightEdge=frame:CreateTexture(nil,"ARTWORK")
     rightEdge:SetPoint("TOPRIGHT",frame,"TOPRIGHT",0,-3);rightEdge:SetPoint("BOTTOMRIGHT",frame,"BOTTOMRIGHT",0,0);rightEdge:SetWidth(2);fill(rightEdge,"outline")
     local bottomEdge=frame:CreateTexture(nil,"ARTWORK")
     bottomEdge:SetPoint("BOTTOMLEFT",frame,"BOTTOMLEFT");bottomEdge:SetPoint("BOTTOMRIGHT",frame,"BOTTOMRIGHT");bottomEdge:SetHeight(2);fill(bottomEdge,"outline")
+    addSurface(frame,{background,line,leftEdge,rightEdge,bottomEdge},true)
     local header=CreateFrame("Frame",nil,frame); place(header,frame,0,3,WIDTH-45,39)
     header:EnableMouse(true); header:RegisterForDrag("LeftButton")
     header:SetScript("OnDragStart",function()
@@ -320,7 +447,8 @@ local function createUI()
         -- Invalid transient geometry never clears an already valid anchor.
         positionPanel(true)
     end)
-    label(header,"EasyRestock",13,10,250,"GameFontNormalLarge")
+    local title=label(header,"EasyRestock",13,10,250,"GameFontNormalLarge")
+    color(title,"title")
     frame.close=button(frame,"×",WIDTH-38,8,28,28)
     frame.close:SetScript("OnClick",closePanel)
     frame.preview=button(frame,"Restock",12,44,174,28)

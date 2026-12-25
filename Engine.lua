@@ -42,7 +42,8 @@ function ER.NormalizeProfile(raw, class)
     if type(raw) ~= "table" then return p end
     p.auto = raw.auto == true
     p.cap = int(raw.cap, 0, C.maxCap) or p.cap
-    if ordinary(raw.theme) and (raw.theme=="teal" or raw.theme=="classic" or raw.theme=="contrast") then
+    if ordinary(raw.theme) and (raw.theme=="teal" or raw.theme=="classic" or raw.theme=="contrast"
+        or raw.theme=="wow" or raw.theme=="class") then
         p.theme=raw.theme
     end
     if raw.ammoMode == "arrows" or raw.ammoMode == "bullets" or raw.ammoMode == "auto" then

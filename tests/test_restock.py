@@ -252,7 +252,7 @@ class RestockTests(unittest.TestCase):
 
 UI_MOCKS = r'''
 local objects,timers={},{}
-Mock={objects=objects,timers=timers,counts={},purchases={},money=10000,visible=true,combat=false}
+Mock={objects=objects,timers=timers,counts={},purchases={},money=10000,visible=true,combat=false,class="HUNTER"}
 local methods={}
 function methods:SetScript(event,fn) self.scripts[event]=fn end
 function methods:RegisterEvent(event) self.events[event]=true end
@@ -267,6 +267,11 @@ end
 function methods:SetPoint(...) self.point={...}; self.pointCalls=(self.pointCalls or 0)+1 end
 function methods:ClearAllPoints() self.point=nil end
 function methods:SetColorTexture(...) self.rgba={...} end
+function methods:SetTexture(path) self.texture=path end
+function methods:SetTexCoord(...) self.texCoord={...} end
+function methods:SetBackdrop(value) self.backdrop=value end
+function methods:SetBackdropColor(...) self.backdropRGBA={...} end
+function methods:SetBackdropBorderColor(...) self.backdropBorderRGBA={...} end
 function methods:SetTextColor(...) self.textRGBA={...} end
 function methods:SetSize(w,h) self.width=w;self.height=h end
 function methods:GetWidth() return self.width end
@@ -282,7 +287,12 @@ function methods:Show() self.shown=true; self.shows=(self.shows or 0)+1;self.sho
 function methods:Hide() self.shown=false end
 function methods:IsShown() return self.shown==true end
 function methods:SetShown(v) self.shown=v end
-function methods:SetEnabled(v) self.enabled=v end
+function methods:SetEnabled(v)
+    local changed=self.enabled~=v
+    self.enabled=v
+    local script=self.scripts[v and "OnEnable" or "OnDisable"]
+    if changed and script then script(self) end
+end
 function methods:IsEnabled() return self.enabled~=false end
 function methods:HasFocus() return self.focus==true end
 function methods:Click() if self.enabled~=false and self.scripts.OnClick then self.scripts.OnClick(self) end end
@@ -290,7 +300,9 @@ function methods:CreateFontString() return CreateFrame("FontString") end
 function methods:CreateTexture() return CreateFrame("Texture") end
 local function new(kind,name)
     local f=setmetatable({kind=kind,scripts={},events={},shown=true,enabled=true},{__index=function(_,k)
+        if Mock.noBackdrop and k=="SetBackdrop" then return nil end
         if methods[k] then return methods[k] end
+        if k=="backdrop" or k=="texture" or k=="texCoord" then return nil end
         if k=="userMoved" or k=="left" or k=="right" or k=="top" or k=="bottom" or k=="shows" or k=="point" or k=="pointCalls" or k=="followElapsed" or k=="docked" or k=="anchorX" or k=="anchorY" or k=="scale" or k=="active" or k=="over" or k=="focus" then return nil end
         return function() end
     end})
@@ -307,7 +319,8 @@ DEFAULT_CHAT_FRAME={AddMessage=function() end}
 NUM_BAG_SLOTS=4
 INVSLOT_RANGED=18
 function InCombatLockdown() return Mock.combat end
-function UnitClass() return "Hunter","HUNTER" end
+function UnitClass() return Mock.class,Mock.class end
+RAID_CLASS_COLORS={HUNTER={r=0.67,g=0.83,b=0.45},SHAMAN={r=0,g=0.44,b=0.87}}
 function UnitLevel() return 20 end
 function GetMoney() return Mock.money end
 function GetMerchantNumItems() return 2 end
@@ -608,6 +621,10 @@ class AddonEntryTests(unittest.TestCase):
         f.discard:Click()
         assert(f.rows[1].input:GetText()=="17" and EasyRestockDB.theme=="contrast")
         f.theme:Click()
+        assert(EasyRestockDB.theme=="wow" and f.theme:GetText()=="Style: Classic WoW")
+        f.theme:Click()
+        assert(EasyRestockDB.theme=="class" and f.theme:GetText()=="Style: Class colored")
+        f.theme:Click()
         assert(EasyRestockDB.theme=="teal")
         f.theme:Click()
         assert(EasyRestockDB.theme=="classic")
@@ -620,6 +637,88 @@ class AddonEntryTests(unittest.TestCase):
         assert(ER.NormalizeProfile(EasyRestockDB,"HUNTER").theme=="classic")
         assert(ER.NormalizeProfile({theme="invalid"},"HUNTER").theme=="teal")
         assert(ER.NormalizeProfile(nil,"HUNTER").theme=="teal")
+        assert(ER.NormalizeProfile({theme="wow"},"HUNTER").theme=="wow")
+        assert(ER.NormalizeProfile({theme="class"},"HUNTER").theme=="class")
+        ''')
+
+    def test_native_classic_art_and_theme_reversal(self):
+        self._entry(r'''
+        local ER=...
+        EasyRestockDB={theme="wow"}
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        Mock.fire(ER,"MERCHANT_SHOW"); Mock.drain()
+        local f=EasyRestockFrame
+        assert(f.backdrop and f.backdrop.bgFile=="Interface\\DialogFrame\\UI-DialogBox-Background")
+        assert(f.backdrop.edgeFile=="Interface\\DialogFrame\\UI-DialogBox-Border")
+        assert(f.buy.nativeArt[1].texture=="Interface\\Buttons\\UI-Panel-Button-Down")
+        assert(f.buy.nativeArt[1]:IsShown() and not f.buy.bg:IsShown())
+        assert(f.rescan.nativeArt[2].texture=="Interface\\Buttons\\UI-Panel-Button-Up")
+        assert(f.stop.nativeArt[3].texture=="Interface\\Buttons\\UI-Panel-Button-Disabled")
+        f.rescan.scripts.OnEnter(f.rescan); assert(f.rescan.nativeHighlight:IsShown())
+        f.rescan.scripts.OnLeave(f.rescan); assert(not f.rescan.nativeHighlight:IsShown())
+        f.settings:Click()
+        assert(f.theme:GetText()=="Style: Classic WoW")
+        assert(f.rows[1].input.backdrop.edgeFile=="Interface\\Tooltips\\UI-Tooltip-Border")
+        assert(f.capInput.backdrop and f.custom.backdrop)
+        assert(EasyRestockDB.theme=="wow" and #Mock.purchases==0)
+        f.theme:Click()
+        assert(EasyRestockDB.theme=="class" and f.backdrop==nil)
+        assert(f.rows[1].input.backdrop==nil and f.capInput.backdrop==nil)
+        assert(f.buy.bg:IsShown() and not f.buy.nativeArt[1]:IsShown())
+        assert(not f.buy.nativeHighlight:IsShown())
+        f.preview:Click()
+        assert(f.buy:IsEnabled() and #Mock.purchases==0)
+        f.buy:Click(); Mock.drain()
+        assert(#Mock.purchases==2)
+        ''')
+
+    def test_class_colors_and_fallbacks(self):
+        self._entry(r'''
+        local ER=...
+        EasyRestockDB={theme="class"}
+        Mock.class="SHAMAN"
+        -- Modern class color first, then the legacy class color map.
+        C_ClassColor={GetClassColor=function(class)
+            assert(class=="SHAMAN"); return {r=0.1,g=0.4,b=0.9}
+        end}
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        SlashCmdList.EASYRESTOCK("")
+        local f=EasyRestockFrame
+        assert(f.theme:GetText()=="Style: Class colored")
+        local active=f.settings.bg.rgba
+        assert(active[3]>active[2] and active[2]>active[1])
+        assert(math.abs(active[1]-(0.09+0.1*0.26))<0.0001)
+        local title
+        for _,w in ipairs(Mock.objects) do if w.kind=="FontString" and w:GetText()=="EasyRestock" then title=w end end
+        assert(title and title.textRGBA[3]>title.textRGBA[2] and title.textRGBA[2]>title.textRGBA[1])
+        assert(title.textRGBA[1]>=0.54)
+        local function cycle()
+            for i=1,5 do f.theme:Click() end
+            assert(EasyRestockDB.theme=="class")
+        end
+        C_ClassColor.GetClassColor=function() return {r=0/0,g=0,b=1} end
+        cycle()
+        assert(math.abs(f.settings.bg.rgba[1]-0.09)<0.0001)
+        assert(math.abs(f.settings.bg.rgba[3]-(0.09+0.87*0.26))<0.0001)
+        C_ClassColor=nil; RAID_CLASS_COLORS=nil
+        cycle()
+        assert(math.abs(f.settings.bg.rgba[1]-0.12)<0.0001) -- Dark teal fallback
+        assert(EasyRestockDB.theme=="class" and #Mock.purchases==0)
+        ''')
+
+    def test_classic_palette_without_backdrop_support(self):
+        self._entry(r'''
+        local ER=...
+        Mock.noBackdrop=true; BackdropTemplateMixin=nil
+        EasyRestockDB={theme="wow"}
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        SlashCmdList.EASYRESTOCK("")
+        local f=EasyRestockFrame
+        assert(f:IsShown() and f.backdrop==nil and f.theme:GetText()=="Style: Classic WoW")
+        assert(f.rows[1].input.backdrop==nil and f.theme.nativeArt[1]:IsShown())
+        f.theme:Click()
+        assert(f.theme:GetText()=="Style: Class colored" and f.theme.bg:IsShown())
+        assert(#Mock.purchases==0)
         ''')
 
 

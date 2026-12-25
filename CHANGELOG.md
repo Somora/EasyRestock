@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Docked panel now follows a moving or scaled merchant without reciprocal anchors; drag to detach or toggle Follow vendor to reconnect.
-- Three instantly selectable and per-character saved themes: Dark teal, Classic gold and High contrast.
+- Five instantly selectable and per-character saved themes: Dark teal, Classic gold, High contrast, Classic WoW (native dialog artwork and classic buttons) and Class colored (character class accents).
 
 ## 0.1.1 — beta
 
