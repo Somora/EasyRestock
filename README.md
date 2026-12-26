@@ -17,6 +17,12 @@ Install the single **EasyRestock** folder in `World of Warcraft/_forever_/Interf
 - **Stop** cancels remaining actions. A purchase already sent to the game cannot be undone. If the game never confirms a purchase, EasyRestock refuses to retry it. Check your bags; use `/er resetpending` to acknowledge the unresolved result before making another purchase.
 - Open the settings outside the merchant with either `/er` or `/easyrestock`. Use `/er preview` to show the preview. Your settings are saved per character.
 
+### Profiles, warnings and bag drops
+
+- In Targets, click **Profile** to cycle Leveling, Raid and PvP. Your existing targets remain in Leveling; the new profiles start with editable suggested quantities and have independent food, water, ammo, reagent and custom targets. The visit spending cap, theme and low-stock threshold remain character-wide. Save or discard edits before switching. Switching disables Auto; opt in for a future merchant visit if desired.
+- Set **Low stock %** from 0 (off) to 100. Save to enable. Below this percentage of an enabled target, a chat warning appears at login/bag updates, including outside a merchant, once per low-stock transition. Family counts include known usable ranks carried, rather than a specific merchant's tier; unknown counts are not reported as zero.
+- Drag an item from a bag onto **Add item** (or the ID field). Its custom target appears in the list, but nothing is saved or purchased until you choose Save targets. Invalid cursor types are ignored; item-link and numeric input remain available.
+
 ## Purchase safety
 
 - Previewed offers must be gold-priced, usable, purchasable, non-quest-starting items. Currency and other extended-cost offers, unknown or incomplete data, and unavailable stock are skipped. The modern Forever merchant fields are required for purchases.

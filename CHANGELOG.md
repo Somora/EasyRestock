@@ -1,3 +1,8 @@
+## Unreleased
+- Character-local Leveling, Raid and PvP restock profiles, preserving existing targets and disabling auto purchasing on switches.
+- Configurable low-stock chat alerts independent of merchant state.
+- Drag bag items into custom targets; additions still require explicit save.
+
 # Changelog
 
 ## Unreleased

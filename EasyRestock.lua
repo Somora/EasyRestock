@@ -116,7 +116,7 @@ local pendingPanelVisit
 local page=1
 local ROWS, WIDTH=5,374
 local draft,dirty,updating=nil,false,false
-local refresh,switch,positionPanel,updateDockLabel
+local refresh,switch,positionPanel,updateDockLabel,checkStock
 local themeNames={teal="Dark teal",classic="Classic gold",contrast="High contrast",wow="Classic WoW",class="Class colored"}
 local themeNext={teal="classic",classic="contrast",contrast="wow",wow="class",class="teal"}
 local palettes={
@@ -362,8 +362,9 @@ local function newDraft()
     if frame then
         for _,row in ipairs(frame.rows or {}) do row.input:ClearFocus() end
         if frame.capInput then frame.capInput:ClearFocus() end
+        if frame.warningInput then frame.warningInput:ClearFocus() end
     end
-    draft={quantities={},cap=gold(profile.cap),auto=profile.auto,ammo=profile.ammoMode}
+    draft={quantities={},cap=gold(profile.cap),auto=profile.auto,ammo=profile.ammoMode,warning=tostring(profile.warningPercent)}
     dirty=false
 end
 local function changed()
@@ -380,6 +381,11 @@ local function saveDraft()
     local cap=g and ordinary(g) and g==g and g>=0 and g<=C.maxCap/10000 and int(math.floor(g*10000+0.5),0,C.maxCap)
     if not cap then
         frame.settingsStatus:SetText("Enter a gold limit from 0 to 10000.")
+        color(frame.settingsStatus,"amber"); return false
+    end
+    local warning=int(tonumber(draft.warning),0,100)
+    if warning==nil then
+        frame.settingsStatus:SetText("Low-stock warning must be 0–100%.")
         color(frame.settingsStatus,"amber"); return false
     end
     local validated={}
@@ -399,8 +405,8 @@ local function saveDraft()
             local id=tonumber(key:sub(2)); profile.custom[id]=n>0 and n or nil
         end
     end
-    profile.cap=cap; profile.auto=draft.auto; profile.ammoMode=draft.ammo
-    engine.attempted=true; newDraft(); refresh()
+    profile.cap=cap; profile.auto=draft.auto; profile.ammoMode=draft.ammo; profile.warningPercent=warning
+    engine.attempted=true; newDraft(); refresh(); checkStock(true)
     frame.settingsStatus:SetText("Saved. Auto changes apply next merchant visit.")
     return true
 end
@@ -522,13 +528,12 @@ local function createUI()
         if engine.running then return end
         draft.auto=not draft.auto;changed();refresh()
     end)
-    frame.customHint=label(frame,"Custom item: paste an item link or enter its numeric ID.",13,380,348)
+    frame.customHint=label(frame,"Custom: drop a bag item, paste link or enter ID.",13,380,348)
     color(frame.customHint,"muted")
     frame.custom=edit(frame,12,399,243,29);frame.custom:SetMaxLetters(256)
     frame.customAdd=button(frame,"Add item",259,399,103,29)
-    frame.customAdd:SetScript("OnClick",function()
-        if engine.running then return end
-        local id=itemID(frame.custom:GetText())
+    local function addCustom(id)
+        if engine.running or mode~="settings" or not draft then return end
         if not id then notify("Enter an item ID or paste an item link."); return end
         if C.OwnReagent(api.Class(),id) then notify("That reagent already has a class target."); return end
         local ids=sortedCustom()
@@ -551,7 +556,23 @@ local function createUI()
         end
         for i,r in ipairs(rows) do if r.key==key then itemIndex=i end end
         page=math.max(1,math.ceil(itemIndex/ROWS));refresh()
+        return true
+    end
+    local function dropCustom()
+        local kind,id=safe(GetCursorInfo)
+        if not ordinary(kind) or kind~="item" then return false end
+        id=itemID(id)
+        if not id then notify("Only bag items can be added."); return false end
+        if addCustom(id) then safe(ClearCursor); return true end
+        return false
+    end
+    frame.customAdd:SetScript("OnClick",function()
+        if safe(GetCursorInfo)=="item" then dropCustom();return end
+        addCustom(itemID(frame.custom:GetText()))
     end)
+    frame.customAdd:SetScript("OnReceiveDrag",dropCustom)
+    frame.custom:SetScript("OnReceiveDrag",dropCustom)
+    frame.custom:SetScript("OnMouseUp",function() if safe(GetCursorInfo)=="item" then dropCustom() end end)
     frame.custom:SetScript("OnEnterPressed",function() frame.customAdd:Click() end)
     frame.theme=button(frame,"Style: "..themeNames[profile.theme],12,437,186,29)
     frame.theme:SetScript("OnClick",function()
@@ -571,9 +592,30 @@ local function createUI()
         end
         updateDockLabel()
     end)
-    frame.settingsStatus=label(frame,"",13,475,348)
-    frame.save=button(frame,"Save targets",12,496,238,30,true)
-    frame.discard=button(frame,"Discard",254,496,108,30)
+    frame.profile=button(frame,"Profile: "..profile.activeProfile,12,475,150,29)
+    frame.profile:SetScript("OnClick",function()
+        if engine.running or engine.uncertain then return end
+        if dirty then
+            frame.settingsStatus:SetText("Save or discard before switching profile.")
+            color(frame.settingsStatus,"amber");return
+        end
+        local current=1
+        for i,name in ipairs(ER.ProfileNames) do if name==profile.activeProfile then current=i end end
+        if ER.SwitchProfile(profile,ER.ProfileNames[current%#ER.ProfileNames+1],api.Class()) then
+            engine.attempted=true; page=1; newDraft();refresh();checkStock(true)
+            frame.settingsStatus:SetText("Profile switched. Auto purchases are OFF.")
+        end
+    end)
+    frame.warningTitle=label(frame,"Low stock %",169,484,121)
+    frame.warningInput=edit(frame,298,475,64,29)
+    frame.warningInput:SetNumeric(true);frame.warningInput:SetMaxLetters(3)
+    frame.warningInput:SetScript("OnTextChanged",function(self)
+        if not updating and draft and mode=="settings" and not engine.running then draft.warning=self:GetText();changed() end
+    end)
+    frame.warningInput:SetScript("OnEnterPressed",function(self) self:ClearFocus();saveDraft() end)
+    frame.settingsStatus=label(frame,"",13,513,348)
+    frame.save=button(frame,"Save targets",12,534,238,30,true)
+    frame.discard=button(frame,"Discard",254,534,108,30)
     frame.save:SetScript("OnClick",saveDraft)
     frame.discard:SetScript("OnClick",function() newDraft();refresh() end)
     frame:Hide(); return frame
@@ -613,7 +655,7 @@ refresh=function()
     if settings then
         if not draft then newDraft() end
         rows=draftRows()
-        frame.info:SetText("Keep this many in your bags. 0 disables a target. Save changes to apply.")
+        frame.info:SetText("Keep this many in your bags. 0 disables a target or low-stock warning. Save changes to apply.")
     else
         local raw=engine:Plan()
         shownPlan=raw
@@ -626,7 +668,7 @@ refresh=function()
                 or #raw.actions==0 and "Nothing to buy here. Review item status or your targets."
                 or "Ready to restock. Review the list before buying."
         end
-        frame.info:SetText((profile.auto and "|cff"..colors.onHex.."Auto ON|r" or "|cff"..colors.offHex.."Auto OFF|r").." · Limit "..money(profile.cap).."\n"..msg)
+        frame.info:SetText((profile.auto and "|cff"..colors.onHex.."Auto ON|r" or "|cff"..colors.offHex.."Auto OFF|r").." · "..profile.activeProfile.." · Limit "..money(profile.cap).."\n"..msg)
     end
     local pages=math.max(1,math.ceil(#rows/ROWS))
     page=math.max(1,math.min(page,pages))
@@ -642,9 +684,10 @@ refresh=function()
         {frame.ammo,218,307},{frame.capTitle,13,348},{frame.capInput,138,340},{frame.auto,218,340},
         {frame.customHint,13,380},{frame.custom,12,399},{frame.customAdd,259,399},
         {frame.theme,12,437},{frame.dock,202,437},
-        {frame.settingsStatus,13,475},{frame.save,12,496},{frame.discard,254,496},
+        {frame.profile,12,475},{frame.warningTitle,169,484},{frame.warningInput,298,475},
+        {frame.settingsStatus,13,513},{frame.save,12,534},{frame.discard,254,534},
     }) do move(v[1],v[2],v[3]) end
-    frame:SetSize(WIDTH,(settings and 538 or 416)-shift)
+    frame:SetSize(WIDTH,(settings and 576 or 416)-shift)
     frame.preview.active=not settings;frame.preview:paint()
     frame.settings.active=settings;frame.settings:paint(); frame.settings:SetEnabled(not engine.running)
     frame.page:SetText(string.format("%d–%d / %d",#rows>0 and (page-1)*ROWS+1 or 0,math.min(page*ROWS,#rows),#rows))
@@ -678,13 +721,17 @@ refresh=function()
         end
     end
     for _,w in ipairs({frame.total,frame.buy,frame.rescan,frame.stop}) do w:SetShown(not settings) end
-    for _,w in ipairs({frame.capTitle,frame.capInput,frame.auto,frame.ammo,frame.customHint,frame.custom,frame.customAdd,frame.theme,frame.dock,frame.settingsStatus,frame.save,frame.discard}) do w:SetShown(settings) end
+    for _,w in ipairs({frame.capTitle,frame.capInput,frame.auto,frame.ammo,frame.customHint,frame.custom,frame.customAdd,frame.theme,frame.dock,frame.profile,frame.warningTitle,frame.warningInput,frame.settingsStatus,frame.save,frame.discard}) do w:SetShown(settings) end
     if settings then
         if not frame.capInput:HasFocus() then frame.capInput:SetText(draft.cap) end
         frame.auto:SetText("Auto: "..(draft.auto and "ON" or "OFF"))
         frame.auto.active=draft.auto;frame.auto:paint()
         frame.ammo:SetText("Ammo: "..draft.ammo)
         frame.theme:SetText("Style: "..themeNames[profile.theme]);updateDockLabel()
+        frame.profile:SetText("Profile: "..profile.activeProfile)
+        frame.profile:SetEnabled(not engine.running and not engine.uncertain)
+        if not frame.warningInput:HasFocus() then frame.warningInput:SetText(draft.warning) end
+        frame.warningInput:SetEnabled(not engine.running)
         frame.settingsStatus:SetText(dirty and "Unsaved changes · Save targets to apply." or "Auto buys only on future visits, within your limit.")
         color(frame.settingsStatus,dirty and "amber" or "muted")
         for _,w in ipairs({frame.auto,frame.ammo,frame.capInput,frame.custom,frame.customAdd}) do w:SetEnabled(not engine.running) end
@@ -787,6 +834,19 @@ local function openVendorPanel(visit,tries)
     end
 end
 
+local warned={}
+checkStock=function(reset)
+    if reset then warned={} end
+    if not engine then return end
+    local low=engine:LowStock()
+    local labels={}
+    for key,v in pairs(low) do
+        if not warned[key] then labels[#labels+1]=v.label.." "..v.count.."/"..v.target end
+    end
+    warned=low
+    if #labels>0 then table.sort(labels);notify("Low stock: "..table.concat(labels,", ")) end
+end
+
 local events=CreateFrame("Frame")
 ER.EventFrame=events
 events:RegisterEvent("ADDON_LOADED")
@@ -794,12 +854,14 @@ events:RegisterEvent("MERCHANT_SHOW")
 events:RegisterEvent("MERCHANT_CLOSED")
 events:RegisterEvent("MERCHANT_UPDATE")
 events:RegisterEvent("BAG_UPDATE_DELAYED")
+events:RegisterEvent("PLAYER_ENTERING_WORLD")
+events:RegisterEvent("PLAYER_LEVEL_UP")
 events:RegisterEvent("PLAYER_MONEY")
 events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 events:RegisterEvent("PLAYER_REGEN_DISABLED")
 events:SetScript("OnEvent",function(_,event,arg)
     if event=="ADDON_LOADED" and arg==addon then
-        profile=ER.NormalizeProfile(EasyRestockDB,api.Class())
+        profile=ER.NormalizeDatabase(EasyRestockDB,api.Class())
         EasyRestockDB=profile
         engine=E.New(api,profile,function() refresh() end)
         ER.Instance=engine
@@ -827,6 +889,9 @@ events:SetScript("OnEvent",function(_,event,arg)
         engine.attempted=true
         if engine.running then engine:Stop("Combat began. Stopped.") end
         refresh()
+    elseif engine and (event=="BAG_UPDATE_DELAYED" or event=="PLAYER_ENTERING_WORLD" or event=="PLAYER_LEVEL_UP" or event=="GET_ITEM_INFO_RECEIVED") then
+        checkStock()
+        if engine.open then refresh() end
     elseif engine and engine.open and (event=="MERCHANT_UPDATE" or event=="BAG_UPDATE_DELAYED" or
         event=="PLAYER_MONEY" or event=="GET_ITEM_INFO_RECEIVED") then refresh()
     end

@@ -71,6 +71,54 @@ function ER.NormalizeProfile(raw, class)
     return p
 end
 
+-- Profile targets are character-local. The active profile retains the legacy
+-- top-level shape so existing settings migrate without changing quantities.
+ER.ProfileNames={"Leveling","Raid","PvP"}
+local function snapshot(p)
+    local r={targets={},reagents={},custom={},ammoMode=p.ammoMode}
+    for _,k in ipairs({"targets","reagents","custom"}) do
+        for id,v in pairs(p[k]) do r[k][id]=v end
+    end
+    return r
+end
+function ER.NormalizeDatabase(raw,class)
+    local p=ER.NormalizeProfile(raw,class)
+    p.activeProfile="Leveling"
+    p.warningPercent=0
+    p.profiles={}
+    if type(raw)=="table" then
+        p.warningPercent=int(raw.warningPercent,0,100) or 0
+        for _,name in ipairs(ER.ProfileNames) do
+            if raw.activeProfile==name then p.activeProfile=name end
+        end
+    end
+    for _,name in ipairs(ER.ProfileNames) do
+        if name~=p.activeProfile then
+            local saved=type(raw)=="table" and type(raw.profiles)=="table" and raw.profiles[name]
+            local candidate=ER.NormalizeProfile(type(saved)=="table" and saved or nil,class)
+            if type(saved)~="table" then
+                local factor=name=="Raid" and 2 or name=="PvP" and 1.5 or 1
+                for _,key in ipairs({"food","water","ammo"}) do
+                    candidate.targets[key]=math.floor(candidate.targets[key]*factor)
+                end
+            end
+            p.profiles[name]=snapshot(candidate)
+        end
+    end
+    return p
+end
+function ER.SwitchProfile(p,name,class)
+    if name==p.activeProfile or type(p.profiles[name])~="table" then return false end
+    local nextProfile=snapshot(ER.NormalizeProfile(p.profiles[name],class))
+    p.profiles[p.activeProfile]=snapshot(p)
+    p.profiles[name]=nil
+    for _,k in ipairs({"targets","reagents","custom","ammoMode"}) do p[k]=nextProfile[k] end
+    p.activeProfile=name
+    -- A new set of targets must not inherit automatic spending authorization.
+    p.auto=false
+    return true
+end
+
 function E.New(adapter, profile, onChange)
     return setmetatable({
         api=adapter, profile=profile, onChange=onChange or function() end,
@@ -200,6 +248,51 @@ function E:FamilyCount(category, chosen, level)
         end
     end
     return total,better
+end
+
+-- Independent advisory scan: count all usable ranks carried, even away from
+-- a merchant. This is intentionally not used for purchase eligibility.
+function E:LowStock()
+    local p,api=self.profile,self.api
+    local result={}
+    if not p.warningPercent or p.warningPercent==0 then return result end
+    local level,class=int(safe(api.Level),1,1000),str(safe(api.Class))
+    if not level or not class then return result end
+    local counts={food=0,water=0,arrows=0,bullets=0}
+    local valid=true
+    local ids=safe(api.BagIDs)
+    if type(ids)~="table" then valid=false else
+        local seen={}
+        for _,id in ipairs(ids) do
+            if not int(id,1,2147483647) then valid=false; break end
+            if not seen[id] then
+                seen[id]=true
+                local c,sc=safe(api.ItemClass,id)
+                if not int(c,0,10000) or not int(sc,0,10000) then valid=false;break end
+                local cat=C.Category(id,c,sc)
+                if cat then
+                    local m,n=metadata(api,id),self:Count(id)
+                    if not m or n==nil then valid=false;break end
+                    if m.minLevel<=level then counts[cat]=counts[cat]+n end
+                end
+            end
+        end
+    end
+    local function add(key,label,target,count)
+        if target>0 and count~=nil and count*100<target*p.warningPercent then
+            result[key]={label=label,target=target,count=count}
+        end
+    end
+    if valid then
+        add("food","Food",p.targets.food,counts.food)
+        add("water","Water",p.targets.water,counts.water)
+        local cat=p.ammoMode=="auto" and safe(api.AmmoCategory) or p.ammoMode
+        if cat=="arrows" or cat=="bullets" then add("ammo","Ammo",p.targets.ammo,counts[cat]) end
+    end
+    for _,r in ipairs(C.class[class] or {}) do
+        if level>=r.level then add("r"..r.id,r.name,p.reagents[r.id] or 0,self:Count(r.id)) end
+    end
+    return result
 end
 
 local function fingerprint(plan)

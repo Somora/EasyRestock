@@ -641,6 +641,72 @@ class AddonEntryTests(unittest.TestCase):
         assert(ER.NormalizeProfile({theme="class"},"HUNTER").theme=="class")
         ''')
 
+    def test_profile_migration_switching_and_no_implicit_auto_spend(self):
+        self._entry(r'''
+        local ER=...
+        EasyRestockDB={targets={food=17,water=12,ammo=200},auto=true,cap=1000,custom={[42]=3}}
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        assert(EasyRestockDB.activeProfile=="Leveling" and EasyRestockDB.targets.food==17)
+        SlashCmdList.EASYRESTOCK("")
+        local f=EasyRestockFrame
+        f.rows[1].input:UserText("35")
+        f.profile:Click()
+        assert(EasyRestockDB.activeProfile=="Leveling" and f.save:IsEnabled())
+        f.discard:Click();f.profile:Click()
+        assert(EasyRestockDB.activeProfile=="Raid" and EasyRestockDB.targets.food==40 and not EasyRestockDB.auto)
+        f.rows[1].input:UserText("55");f.save:Click()
+        f.profile:Click()
+        assert(EasyRestockDB.activeProfile=="PvP" and EasyRestockDB.targets.food==30)
+        f.profile:Click()
+        assert(EasyRestockDB.targets.food==17 and EasyRestockDB.custom[42]==3 and EasyRestockDB.cap==1000)
+        f.profile:Click()
+        assert(EasyRestockDB.targets.food==55 and #Mock.purchases==0)
+        local restored=ER.NormalizeDatabase(EasyRestockDB,"HUNTER")
+        assert(restored.activeProfile=="Raid" and restored.targets.food==55)
+        assert(ER.SwitchProfile(restored,"Leveling","HUNTER") and restored.targets.food==17)
+        ''')
+
+    def test_drag_custom_item_requires_save_and_preserves_non_items(self):
+        self._entry(r'''
+        local ER=...
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        SlashCmdList.EASYRESTOCK("")
+        local f=EasyRestockFrame
+        local kind,id="item",10000
+        GetCursorInfo=function() return kind,id end
+        local clears=0
+        ClearCursor=function() clears=clears+1;kind=nil end
+        assert(f.customAdd.scripts.OnReceiveDrag())
+        assert(clears==1 and EasyRestockDB.custom[10000]==nil)
+        f.save:Click()
+        assert(EasyRestockDB.custom[10000]==5)
+        kind,id="spell",42
+        assert(not f.customAdd.scripts.OnReceiveDrag() and clears==1)
+        assert(#Mock.purchases==0)
+        ''')
+
+    def test_low_stock_warning_outside_merchant_and_single_transition(self):
+        self._entry(r'''
+        local ER=...
+        EasyRestockDB={warningPercent=50,targets={food=20,water=0,ammo=0}}
+        local messages={}
+        DEFAULT_CHAT_FRAME.AddMessage=function(_,msg) messages[#messages+1]=msg end
+        C_Container.GetContainerNumSlots=function(bag) return bag==0 and 1 or 0 end
+        C_Container.GetContainerItemID=function() return 4540 end
+        Mock.counts[4540]=9
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        Mock.fire(ER,"PLAYER_ENTERING_WORLD")
+        assert(#messages==1 and messages[1]:find("Food 9/20"))
+        Mock.fire(ER,"BAG_UPDATE_DELAYED"); assert(#messages==1)
+        Mock.counts[4540]=10;Mock.fire(ER,"BAG_UPDATE_DELAYED")
+        Mock.counts[4540]=8;Mock.fire(ER,"BAG_UPDATE_DELAYED");assert(#messages==2)
+        SlashCmdList.EASYRESTOCK("")
+        local f=EasyRestockFrame
+        f.warningInput:UserText("101");f.save:Click();assert(EasyRestockDB.warningPercent==50)
+        f.warningInput:UserText("0");f.save:Click();assert(EasyRestockDB.warningPercent==0)
+        Mock.fire(ER,"BAG_UPDATE_DELAYED");assert(#messages==2 and #Mock.purchases==0)
+        ''')
+
     def test_native_classic_art_and_theme_reversal(self):
         self._entry(r'''
         local ER=...
