@@ -1,11 +1,10 @@
-## Unreleased
+# Changelog
+
+## 0.2.0 - beta
+
 - Character-local Leveling, Raid and PvP restock profiles, preserving existing targets and disabling auto purchasing on switches.
 - Configurable low-stock chat alerts independent of merchant state.
 - Drag bag items into custom targets; additions still require explicit save.
-
-# Changelog
-
-## Unreleased
 
 - Docked panel now follows a moving or scaled merchant without reciprocal anchors; drag to detach or toggle Follow vendor to reconnect.
 - Five instantly selectable and per-character saved themes: Dark teal, Classic gold, High contrast, Classic WoW (native dialog artwork and classic buttons) and Class colored (character class accents).

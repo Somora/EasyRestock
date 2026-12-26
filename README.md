@@ -1,6 +1,6 @@
 # EasyRestock
 
-Lightweight, standalone vendor restocking for **World of Warcraft: Forever** (1.60.1, interface 16001). Version 0.1.1 is a beta release. No dependency on another addon.
+Lightweight, standalone vendor restocking for **World of Warcraft: Forever** (1.60.1, interface 16001). Version 0.2.0 is a beta release. No dependency on another addon.
 
 ## Getting started
 
