@@ -2,7 +2,8 @@
 ## Title: EasyRestock
 ## Notes: Simple, safety-first vendor restocking for World of Warcraft: Forever.
 ## Author: Somora
-## Version: 0.2.0
+## Version: 0.3.0
+## SavedVariables: EasyRestockSharedDB
 ## SavedVariablesPerCharacter: EasyRestockDB
 ## IconTexture: Interface\Icons\INV_Misc_Bag_10
 ## X-Curse-Project-ID: 1898877
@@ -10,3 +11,5 @@
 Catalog.lua
 Engine.lua
 EasyRestock.lua
+VendorSuite.lua
+SuiteIntegration.lua

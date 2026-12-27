@@ -66,6 +66,39 @@ class RestockTests(unittest.TestCase):
             self.lua.execute((ROOT/name).read_text(),"EasyRestock",self.er)
         self.fixture=self.lua.execute(FIXTURE,self.er)
 
+    def test_shopping_and_profile_clipboard(self):
+        self.lua.execute(r'''
+        local F,ER=...
+        local f=F.new("MAGE",20)
+        f.profile.targets.food=10;f.profile.custom[70001]=5
+        f:add(4540,"Bread",1,5,0,5)
+        f:add(70001,"Supply",0,1,7,0)
+        f.stock[4540]=3;f.stock[70001]=2
+        f.engine:Close()
+        local list=f.engine:ShoppingList()
+        assert(#list==2 and #f.calls==0)
+        assert(list[1].need==3 and list[2].need==7)
+        local copied=ER.CopyProfile(f.profile)
+        local alt=ER.NormalizeDatabase(nil,"HUNTER");alt.auto=true
+        assert(ER.PasteProfile(alt,copied,"HUNTER"))
+        assert(not alt.auto and alt.targets.food==10 and alt.custom[70001]==5)
+        alt.targets.food=1;assert(copied.targets.food==10)
+        ''',self.fixture,self.er)
+
+    def test_session_purchase_counters_require_stock_and_money(self):
+        self.lua.execute(r'''
+        local F=...
+        local f=F.new();local e=f.engine
+        f.profile.custom[70001]=10
+        f:add(70001,"Supply",0,1,7,0,100,5,-1,5)
+        e:Start(e:Plan().signature,false)
+        f:drain()
+        assert(e.sessionUnits==10 and e.sessionCost==200 and e.sessionOrders==2)
+        e:Close();e:Open();f.profile.custom[70001]=15
+        e:Start(e:Plan().signature,false);f.money=f.money+1
+        f:drain()
+        assert(e.sessionUnits==10 and e.uncertain)
+        ''',self.fixture)
     def test_best_food_and_water_use_live_required_level_and_price(self):
         self.lua.execute(r'''
         local F=...
@@ -361,6 +394,31 @@ function Mock.drain() local n=0;while #timers>0 do n=n+1;assert(n<100);table.rem
 '''
 
 class AddonEntryTests(unittest.TestCase):
+    def test_vendor_picker_shopping_tab_and_account_clipboard(self):
+        lua=LuaRuntime(unpack_returned_tuples=True)
+        lua.execute(UI_MOCKS)
+        er=lua.table()
+        for name in ("Catalog.lua","Engine.lua","EasyRestock.lua"):
+            lua.execute((ROOT/name).read_text(),"EasyRestock",er)
+        lua.execute(r'''
+        local ER=...
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        Mock.fire(ER,"MERCHANT_SHOW");Mock.drain()
+        local f=EasyRestockFrame
+        f.shopping:Click();assert(f.shopping.active and not f.buy:IsShown())
+        assert(f.rows[1].detail:GetText():find("Need",1,true))
+        f.settings:Click();f.vendor:Click();assert(f.vendorPicker:IsShown())
+        local found=nil
+        for _,w in ipairs(Mock.objects) do if w.kind=="Button" and w:GetText():find("Bread",1,true) then found=w end end
+        assert(found);found:Click()
+        assert(EasyRestockDB.custom[4540]==nil and not f.vendorPicker:IsShown())
+        f.save:Click();assert(EasyRestockDB.custom[4540]==5 and #Mock.purchases==0)
+        f.copyProfile:Click();assert(EasyRestockSharedDB.clipboard.custom[4540]==5)
+        f.profile:Click();assert(EasyRestockDB.activeProfile=="Raid")
+        f.pasteProfile:Click();assert(EasyRestockDB.custom[4540]==nil)
+        f.pasteProfile:Click();assert(EasyRestockDB.custom[4540]==5 and not EasyRestockDB.auto)
+        assert(#Mock.purchases==0)
+        ''',er)
     def test_actual_merchant_events_and_buttons(self):
         lua=LuaRuntime(unpack_returned_tuples=True)
         lua.execute(UI_MOCKS)
@@ -400,7 +458,7 @@ class AddonEntryTests(unittest.TestCase):
         assert(f.point[2]==UIParent and f.point[4]==508)
         f.settings:Click()
         assert(ER.Instance.attempted and f.capInput:GetText()=="1")
-        assert(f.height<500)
+        assert(f.height<535)
         f.rows[1].input:UserText("42")
         Mock.fire(ER,"BAG_UPDATE_DELAYED")
         assert(f.rows[1].input:GetText()=="42" and EasyRestockDB.targets.food~=42)

@@ -83,6 +83,7 @@ local function snapshot(p)
 end
 function ER.NormalizeDatabase(raw,class)
     local p=ER.NormalizeProfile(raw,class)
+    p.vendorSuite=type(raw)=="table" and raw.vendorSuite==true or false
     p.activeProfile="Leveling"
     p.warningPercent=0
     p.profiles={}
@@ -119,11 +120,23 @@ function ER.SwitchProfile(p,name,class)
     return true
 end
 
+-- A profile clipboard contains target values only, never automatic spending authorization.
+function ER.CopyProfile(p)
+    return snapshot(p)
+end
+function ER.PasteProfile(p,source,class)
+    if type(source)~="table" or type(source.targets)~="table" then return false end
+    local nextProfile=snapshot(ER.NormalizeProfile(source,class))
+    for _,k in ipairs({"targets","reagents","custom","ammoMode"}) do p[k]=nextProfile[k] end
+    p.auto=false
+    return true
+end
+
 function E.New(adapter, profile, onChange)
     return setmetatable({
         api=adapter, profile=profile, onChange=onChange or function() end,
         visit=0, open=false, attempted=false, reserved=0,
-        running=false, token=0,
+        running=false, token=0, sessionCost=0, sessionUnits=0, sessionOrders=0,
     }, E)
 end
 
@@ -144,15 +157,19 @@ function E:Open()
     return true
 end
 
-function E:Stop(message)
+function E:Stop(message,success)
     if self.pending then
-        self.uncertain={id=self.pending.id,before=self.pending.before,units=self.pending.units}
+        self.uncertain={id=self.pending.id,before=self.pending.before,units=self.pending.units,beforeMoney=self.pending.beforeMoney,cost=self.pending.cost}
         message=(message or "Stopped.").." Previous purchase unconfirmed; verify bags before retry."
     end
     self.token = self.token + 1
     self.running, self.pending, self.queue = false, nil, nil
     self.message = message
     self:Notify()
+    local done=self.suiteDone;self.suiteDone=nil
+    if done then done(success==true,self.sessionCost-(self.suiteBefore or self.sessionCost)) end
+    local done=self.suiteDone;self.suiteDone=nil
+    if done then done(success==true,self.sessionCost-(self.suiteBefore or self.sessionCost)) end
 end
 
 function E:ClearUncertain()
@@ -252,10 +269,10 @@ end
 
 -- Independent advisory scan: count all usable ranks carried, even away from
 -- a merchant. This is intentionally not used for purchase eligibility.
-function E:LowStock()
+function E:StockRows()
     local p,api=self.profile,self.api
     local result={}
-    if not p.warningPercent or p.warningPercent==0 then return result end
+
     local level,class=int(safe(api.Level),1,1000),str(safe(api.Class))
     if not level or not class then return result end
     local counts={food=0,water=0,arrows=0,bullets=0}
@@ -279,20 +296,43 @@ function E:LowStock()
         end
     end
     local function add(key,label,target,count)
-        if target>0 and count~=nil and count*100<target*p.warningPercent then
+        if target>0 then
             result[key]={label=label,target=target,count=count}
         end
     end
-    if valid then
-        add("food","Food",p.targets.food,counts.food)
-        add("water","Water",p.targets.water,counts.water)
+    do
+        add("food","Food",p.targets.food,valid and counts.food or nil)
+        add("water","Water",p.targets.water,valid and counts.water or nil)
         local cat=p.ammoMode=="auto" and safe(api.AmmoCategory) or p.ammoMode
-        if cat=="arrows" or cat=="bullets" then add("ammo","Ammo",p.targets.ammo,counts[cat]) end
+        add("ammo","Ammo",p.targets.ammo,valid and counts[cat] or nil)
     end
     for _,r in ipairs(C.class[class] or {}) do
         if level>=r.level then add("r"..r.id,r.name,p.reagents[r.id] or 0,self:Count(r.id)) end
     end
+    for id,target in pairs(p.custom) do
+        local m=metadata(api,id)
+        add("c"..id,m and m.name or ("Item #"..id),target,self:Count(id))
+    end
     return result
+end
+function E:LowStock()
+    local result={}
+    if not self.profile.warningPercent or self.profile.warningPercent==0 then return result end
+    for key,v in pairs(self:StockRows()) do
+        if v.count~=nil and v.count*100<v.target*self.profile.warningPercent then result[key]=v end
+    end
+    return result
+end
+function E:ShoppingList()
+    local rows={}
+    for key,v in pairs(self:StockRows()) do
+        if v.count==nil or v.count<v.target then
+            rows[#rows+1]={key=key,label=v.label,target=v.target,count=v.count,
+                need=v.count and v.target-v.count or nil}
+        end
+    end
+    table.sort(rows,function(a,b) return a.key<b.key end)
+    return rows
 end
 
 local function fingerprint(plan)
@@ -311,7 +351,8 @@ function E:Plan()
     local api, p = self.api,self.profile
     if self.uncertain then
         local count=self:Count(self.uncertain.id)
-        if count and count>=self.uncertain.before+self.uncertain.units then self.uncertain=nil
+        local funds=int(safe(self.api.Money),0,1000000000000)
+        if count and count==self.uncertain.before+self.uncertain.units and funds and self.uncertain.beforeMoney and funds==self.uncertain.beforeMoney-self.uncertain.cost then self.uncertain=nil
         else
             plan.reason="Previous purchase unconfirmed. Check your bags; /er resetpending acknowledges it."
             plan.signature=fingerprint(plan)
@@ -448,11 +489,13 @@ end
 
 function E:Step(token)
     if token~=self.token or not self.running then return end
-    if not self:Compatible() then self:Stop("Merchant closed or combat began. Stopped."); return end
+    if not self:Compatible() or (self.suiteDone and EasyVendorSuite and EasyVendorSuite:ExternalRisk()) then self:Stop("Merchant, combat or provider changed. Stopped."); return end
     local pending=self.pending
     if pending then
         local count=self:Count(pending.id)
-        if count and count>=pending.before+pending.units then
+        local funds=int(safe(self.api.Money),0,1000000000000)
+        if count and count==pending.before+pending.units and funds and funds==pending.beforeMoney-pending.cost then
+            self.sessionCost=self.sessionCost+pending.cost; self.sessionUnits=self.sessionUnits+pending.units; self.sessionOrders=self.sessionOrders+1
             self.pending=nil
             pending.action.units=pending.action.units-pending.units
             if pending.action.units<=0 then table.remove(self.queue,1) end
@@ -465,7 +508,7 @@ function E:Step(token)
         end
     end
     local a=self.queue[1]
-    if not a then self:Stop("Restock complete."); return end
+    if not a then self:Stop("Restock complete.",true); return end
     local level=int(safe(self.api.Level),1,1000)
     local funds=int(safe(self.api.Money),0,1000000000000)
     if not level or not funds then self:Stop("Player data unavailable. Stopped."); return end
@@ -491,7 +534,7 @@ function E:Step(token)
     local units,cost=packs*o.pack,packs*o.price
     -- Reserve entire cost at dispatch, even if the purchase later fails.
     self.reserved=self.reserved+cost
-    self.pending={id=a.id,before=before,units=units,waits=0,action=a}
+    self.pending={id=a.id,before=before,beforeMoney=funds,cost=cost,units=units,waits=0,action=a}
     local result=safe(self.api.Buy,o.index,units)
     if result~=true then self:Stop("Purchase could not be sent. Check your bags."); return end
     self:Notify()

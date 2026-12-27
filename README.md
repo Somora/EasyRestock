@@ -1,6 +1,6 @@
 # EasyRestock
 
-Lightweight, standalone vendor restocking for **World of Warcraft: Forever** (1.60.1, interface 16001). Version 0.2.0 is a beta release. No dependency on another addon.
+Lightweight, standalone vendor restocking for **World of Warcraft: Forever** (1.60.1, interface 16001). Version 0.3.0 is a beta release. No dependency on another addon.
 
 ## Getting started
 
@@ -27,8 +27,8 @@ Install the single **EasyRestock** folder in `World of Warcraft/_forever_/Interf
 
 - Previewed offers must be gold-priced, usable, purchasable, non-quest-starting items. Currency and other extended-cost offers, unknown or incomplete data, and unavailable stock are skipped. The modern Forever merchant fields are required for purchases.
 - Required level, vendor index, item identity, price, pack size, available stock, money, target and remaining cap are checked immediately before buying. The addon rounds *down* to whole vendor packs, counts only carried inventory (not the bank), and never deliberately buys past the target.
-- Each purchase command is bounded by the merchant's maximum stack and confirmed in inventory before another command is sent. No blind retries. Merchant close, combat, a changed offer or unknown purchase result stops the queue.
-- Closing the addon panel stops queued purchasing. EasyRestock never sells, destroys, equips, crafts or uses items. It does not repair and is designed to work beside EasySell/EasyAutoRepair without modifying their files or hooking vendor functions.
+- Each purchase command is bounded by the merchant's maximum stack and confirmed by inventory and personal-money changes before another command is sent. No blind retries. Merchant close, combat, a changed offer or unknown purchase result stops the queue.
+- Closing the addon panel stops queued purchasing. EasyRestock never sells, destroys, equips, crafts or uses items. It does not repair and can work independently or coordinate with current EasySell/EasyAutoRepair versions without modifying their files or hooking vendor functions.
 - Class reagent spell levels are conservative suggestions; the player chooses which actual supplies to track. Custom items offer an explicit fallback for any item not recognized in the food/water catalog or class preset.
 
 ### Validation
@@ -48,3 +48,42 @@ Implementation API references are the Blizzard-generated client API declarations
 GNU General Public License v3.0; see [LICENSE](LICENSE). Project artwork is kept outside the runtime package.
 
 CurseForge: [EasyRestock](https://www.curseforge.com/wow/addons/easyrestock). Releases are available on [GitHub](https://github.com/Somora/EasyRestock/releases). Beta builds may require CurseForge moderation before appearing in the client.
+
+### Shopping list, vendor picker and account clipboard
+
+- **Shopping** tab (or `/er shopping` away from merchants) lists deficits of
+  enabled target categories, class reagents and custom items. Unknown counts
+  are marked unknown rather than zero. This uses all usable ranks and is an
+  advisory list; the actual vendor preview still enforces the best-rank and
+  no-downgrade rules.
+- In Targets, **Vendor list** opens a paginated list of eligible vendor offers.
+  Choose an item by name; the current visit/index, identity, price and pack
+  are rechecked. The custom target is staged, not bought or saved until
+  **Save targets**.
+- **Copy targets to alts** saves the active profile to an account clipboard.
+  On an alt, choose the intended profile and click **Paste targets** twice
+  to confirm replacement. Only target data and ammo preference copy; class
+  reagents are validated against the destination class, character-specific
+  theme, warning threshold and cap stay unchanged, and automatic spending
+  is switched OFF.
+- Shopping footer and `/er session` report confirmed purchase quantity and cost
+  this login. Both carried item increase and matching personal-money decrease
+  must confirm each command. Visit reserved amount remains conservative.
+
+### Coordinated vendor visits (optional)
+
+When current versions of the Easy vendor addons are installed together, use
+`/evendor on` with the merchant closed to coordinate their automatic actions:
+EasySell, then EasyAutoRepair, then EasyRestock. `/evendor off` restores each
+addon's independent behavior. The command updates the settings of loaded
+participants only; repeat after installing a previously absent addon or on
+another character if needed. Coordination is off by default, does not enable
+any individual addon's automatic mode, and requires no additional library.
+It skips missing or disabled participants, stops on unconfirmed transactions,
+uncertain external providers, combat or merchant close, and prints one summary
+of confirmed proceeds and costs (including guild repair separately).
+An older installed Easy vendor addon or an unknown/active ElvUI or Zygor vendor
+provider prevents coordinated automatic actions; choose the appropriate
+internal providers or disable coordination. Other unrelated addon/player
+activity can still make attribution uncertain. Review any stopped transaction
+in-game rather than retrying blindly. Lua mocks are not live UI/taint tests.

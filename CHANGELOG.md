@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 - beta
+
+- Shopping list, vendor offer picker, and account-wide profile-target clipboard for alts.
+- Confirmed purchase session statistics, with exact inventory and money confirmation.
+- Optional coordinated sell/repair/restock sequence. Automatic restocking remains opt-in.
+- Lua 5.1 mock regressions; real game-client layout and secure execution not verified.
+
 ## 0.2.0 - beta
 
 - Character-local Leveling, Raid and PvP restock profiles, preserving existing targets and disabling auto purchasing on switches.

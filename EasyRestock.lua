@@ -117,6 +117,7 @@ local page=1
 local ROWS, WIDTH=5,374
 local draft,dirty,updating=nil,false,false
 local refresh,switch,positionPanel,updateDockLabel,checkStock
+local pasteArmed=false
 local themeNames={teal="Dark teal",classic="Classic gold",contrast="High contrast",wow="Classic WoW",class="Class colored"}
 local themeNext={teal="classic",classic="contrast",contrast="wow",wow="class",class="teal"}
 local palettes={
@@ -415,6 +416,7 @@ local function closePanel()
     if dirty then notify("Unsaved targets discarded.") end
     draft=nil; dirty=false
     frame:Hide()
+    if frame.vendorPicker then frame.vendorPicker:Hide() end
     if engine then
         engine.attempted=true
         if engine.running then engine:Stop("Panel closed.") end
@@ -457,8 +459,10 @@ local function createUI()
     color(title,"title")
     frame.close=button(frame,"×",WIDTH-38,8,28,28)
     frame.close:SetScript("OnClick",closePanel)
-    frame.preview=button(frame,"Restock",12,44,174,28)
-    frame.settings=button(frame,"Targets",188,44,174,28)
+    frame.preview=button(frame,"Restock",12,44,112,28)
+    frame.settings=button(frame,"Targets",130,44,112,28)
+    frame.shopping=button(frame,"Shopping",248,44,114,28)
+    frame.shopping:SetScript("OnClick",function() switch("shopping") end)
     frame.preview:SetScript("OnClick",function() switch("preview") end)
     frame.settings:SetScript("OnClick",function() switch("settings") end)
     frame.info=label(frame,"",13,80,348)
@@ -505,7 +509,7 @@ local function createUI()
     frame.buy=button(frame,"Buy listed",12,374,182,30,true)
     frame.rescan=button(frame,"Refresh",198,374,80,30)
     frame.stop=button(frame,"Stop",282,374,80,30)
-    frame.buy:SetScript("OnClick",function() if engine and shownPlan then engine:Start(shownPlan.signature,false) end end)
+    frame.buy:SetScript("OnClick",function() if engine and shownPlan and not (EasyVendorSuite and EasyVendorSuite.active) then engine:Start(shownPlan.signature,false) end end)
     frame.rescan:SetScript("OnClick",refresh)
     frame.stop:SetScript("OnClick",function() engine:Stop("Stopped by player. Check bags for any in-flight purchase.") end)
 
@@ -528,7 +532,7 @@ local function createUI()
         if engine.running then return end
         draft.auto=not draft.auto;changed();refresh()
     end)
-    frame.customHint=label(frame,"Custom: drop a bag item, paste link or enter ID.",13,380,348)
+    frame.customHint=label(frame,"Custom: drop item, paste link or ID.",13,380,246)
     color(frame.customHint,"muted")
     frame.custom=edit(frame,12,399,243,29);frame.custom:SetMaxLetters(256)
     frame.customAdd=button(frame,"Add item",259,399,103,29)
@@ -558,6 +562,51 @@ local function createUI()
         page=math.max(1,math.ceil(itemIndex/ROWS));refresh()
         return true
     end
+    frame.vendor=button(frame,"Vendor list",260,370,102,25)
+    local picker=CreateFrame("Frame",nil,frame,backdropTemplate())
+    frame.vendorPicker=picker;picker:SetSize(350,248);picker:SetFrameStrata("FULLSCREEN_DIALOG")
+    picker:SetPoint("TOPLEFT",frame,"TOPLEFT",12,-78);picker:SetClampedToScreen(true);picker:EnableMouse(true)
+    addSurface(picker,{box(picker,"bg")},true)
+    local pickerTitle=label(picker,"Choose a vendor item (adds draft only)",10,10,330)
+    local pickerRows,offerPage,offers={},1,{}
+    local function displayOffers()
+        local pages=math.max(1,math.ceil(#offers/5));offerPage=math.max(1,math.min(offerPage,pages))
+        for i,b in ipairs(pickerRows) do
+            local offer=offers[(offerPage-1)*5+i]
+            b.offer=offer;b:SetShown(offer~=nil)
+            if offer then b:SetText(offer.name.." · "..money(offer.price).." / "..offer.pack) end
+        end
+        pickerTitle:SetText("Choose vendor item · "..offerPage.."/"..pages)
+    end
+    for i=1,5 do
+        local b=button(picker,"",10,32+(i-1)*33,330,30)
+        b:SetScript("OnClick",function(self)
+            local old=self.offer
+            local level=int(api.Level(),1,1000)
+            local v=old and level and engine:Compatible() and engine:Offer(old.index,level)
+            if not old or old.visit~=engine.visit or not v or v.id~=old.id or v.price~=old.price or v.pack~=old.pack then
+                notify("Vendor list changed; reopen and review.");picker:Hide();return
+            end
+            if addCustom(v.id) then picker:Hide() end
+        end)
+        pickerRows[i]=b
+    end
+    button(picker,"<",10,199,60,30):SetScript("OnClick",function() offerPage=offerPage-1;displayOffers() end)
+    button(picker,">",76,199,60,30):SetScript("OnClick",function() offerPage=offerPage+1;displayOffers() end)
+    button(picker,"Close",240,199,100,30):SetScript("OnClick",function() picker:Hide() end)
+    picker:Hide()
+    frame.vendor:SetScript("OnClick",function()
+        if not engine:Compatible() or mode~="settings" or engine.running then notify("Open a vendor to choose an item.");return end
+        offers={};offerPage=1
+        local level,n=int(api.Level(),1,1000),int(api.NumOffers(),0,1000)
+        if level and n then
+            for i=1,n do
+                local v=engine:Offer(i,level)
+                if v then v.visit=engine.visit;offers[#offers+1]=v end
+            end
+        end
+        displayOffers();picker:Show()
+    end)
     local function dropCustom()
         local kind,id=safe(GetCursorInfo)
         if not ordinary(kind) or kind~="item" then return false end
@@ -602,7 +651,7 @@ local function createUI()
         local current=1
         for i,name in ipairs(ER.ProfileNames) do if name==profile.activeProfile then current=i end end
         if ER.SwitchProfile(profile,ER.ProfileNames[current%#ER.ProfileNames+1],api.Class()) then
-            engine.attempted=true; page=1; newDraft();refresh();checkStock(true)
+            engine.attempted=true; page=1;pasteArmed=false;frame.pasteProfile:SetText("Paste targets");newDraft();refresh();checkStock(true)
             frame.settingsStatus:SetText("Profile switched. Auto purchases are OFF.")
         end
     end)
@@ -618,6 +667,23 @@ local function createUI()
     frame.discard=button(frame,"Discard",254,534,108,30)
     frame.save:SetScript("OnClick",saveDraft)
     frame.discard:SetScript("OnClick",function() newDraft();refresh() end)
+    frame.copyProfile=button(frame,"Copy targets to alts",12,570,170,28)
+    frame.copyProfile:SetScript("OnClick",function()
+        if dirty or engine.running then notify("Save or discard edits first.");return end
+        EasyRestockSharedDB={clipboard=ER.CopyProfile(profile)}
+        pasteArmed=false;frame.pasteProfile:SetText("Paste targets")
+        notify("Saved active targets to account clipboard.")
+    end)
+    frame.pasteProfile=button(frame,"Paste targets",188,570,174,28)
+    frame.pasteProfile:SetScript("OnClick",function()
+        if dirty or engine.running or engine.uncertain then notify("Finish or discard pending changes first.");return end
+        if pasteArmed~=profile.activeProfile then pasteArmed=profile.activeProfile;frame.pasteProfile:SetText("Confirm overwrite");return end
+        pasteArmed=false;frame.pasteProfile:SetText("Paste targets")
+        if ER.PasteProfile(profile,EasyRestockSharedDB and EasyRestockSharedDB.clipboard,api.Class()) then
+            engine.attempted=true;newDraft();refresh();checkStock(true)
+            notify("Active targets copied. Auto purchases OFF.")
+        else notify("Account clipboard is empty.") end
+    end)
     frame:Hide(); return frame
 end
 
@@ -628,13 +694,13 @@ updateDockLabel=function()
 end
 
 switch=function(newMode)
-    if mode=="settings" and newMode=="preview" and dirty then
+    if mode=="settings" and newMode~="settings" and dirty then
         frame.settingsStatus:SetText("Save or discard your changes before leaving Targets.")
         color(frame.settingsStatus,"amber"); return
     end
     if newMode=="settings" and mode~="settings" then newDraft();engine.attempted=true end
     if newMode=="settings" and not draft then newDraft() end
-    if newMode~=mode then page=1 end
+    if newMode~=mode then page=1;pasteArmed=false;frame.pasteProfile:SetText("Paste targets");frame.vendorPicker:Hide() end
     mode=newMode; refresh()
 end
 local function draftRows()
@@ -651,11 +717,16 @@ end
 refresh=function()
     if not frame or not engine or not frame:IsShown() then return end
     local settings=mode=="settings"
+    local shopping=mode=="shopping"
     local rows
     if settings then
         if not draft then newDraft() end
         rows=draftRows()
         frame.info:SetText("Keep this many in your bags. 0 disables a target or low-stock warning. Save changes to apply.")
+    elseif shopping then
+        shownPlan=nil;rows=engine:ShoppingList()
+        for _,r in ipairs(rows) do r.units=0;r.cost=0;r.status=r.need and ("Need "..r.need) or "Stock unknown" end
+        frame.info:SetText("Advisory: missing usable supplies in bags. Open a vendor for buyable offers.")
     else
         local raw=engine:Plan()
         shownPlan=raw
@@ -682,13 +753,13 @@ refresh=function()
         {frame.prev,12,307},{frame.next,42,307},{frame.page,80,313},
         {frame.total,13,344},{frame.buy,12,374},{frame.rescan,198,374},{frame.stop,282,374},
         {frame.ammo,218,307},{frame.capTitle,13,348},{frame.capInput,138,340},{frame.auto,218,340},
-        {frame.customHint,13,380},{frame.custom,12,399},{frame.customAdd,259,399},
+        {frame.customHint,13,380},{frame.custom,12,399},{frame.customAdd,259,399},{frame.vendor,260,370},
         {frame.theme,12,437},{frame.dock,202,437},
         {frame.profile,12,475},{frame.warningTitle,169,484},{frame.warningInput,298,475},
-        {frame.settingsStatus,13,513},{frame.save,12,534},{frame.discard,254,534},
+        {frame.settingsStatus,13,513},{frame.save,12,534},{frame.discard,254,534},{frame.copyProfile,12,570},{frame.pasteProfile,188,570},
     }) do move(v[1],v[2],v[3]) end
-    frame:SetSize(WIDTH,(settings and 576 or 416)-shift)
-    frame.preview.active=not settings;frame.preview:paint()
+    frame:SetSize(WIDTH,(settings and 610 or 416)-shift)
+    frame.preview.active=not settings and not shopping;frame.preview:paint();frame.shopping.active=shopping;frame.shopping:paint()
     frame.settings.active=settings;frame.settings:paint(); frame.settings:SetEnabled(not engine.running)
     frame.page:SetText(string.format("%d–%d / %d",#rows>0 and (page-1)*ROWS+1 or 0,math.min(page*ROWS,#rows),#rows))
     frame.prev:SetEnabled(page>1); frame.next:SetEnabled(page<pages)
@@ -720,8 +791,8 @@ refresh=function()
             end
         end
     end
-    for _,w in ipairs({frame.total,frame.buy,frame.rescan,frame.stop}) do w:SetShown(not settings) end
-    for _,w in ipairs({frame.capTitle,frame.capInput,frame.auto,frame.ammo,frame.customHint,frame.custom,frame.customAdd,frame.theme,frame.dock,frame.profile,frame.warningTitle,frame.warningInput,frame.settingsStatus,frame.save,frame.discard}) do w:SetShown(settings) end
+    frame.total:SetShown(not settings); for _,w in ipairs({frame.buy,frame.rescan,frame.stop}) do w:SetShown(not settings and not shopping) end
+    for _,w in ipairs({frame.capTitle,frame.capInput,frame.auto,frame.ammo,frame.customHint,frame.custom,frame.customAdd,frame.vendor,frame.copyProfile,frame.pasteProfile,frame.theme,frame.dock,frame.profile,frame.warningTitle,frame.warningInput,frame.settingsStatus,frame.save,frame.discard}) do w:SetShown(settings) end
     if settings then
         if not frame.capInput:HasFocus() then frame.capInput:SetText(draft.cap) end
         frame.auto:SetText("Auto: "..(draft.auto and "ON" or "OFF"))
@@ -734,13 +805,15 @@ refresh=function()
         frame.warningInput:SetEnabled(not engine.running)
         frame.settingsStatus:SetText(dirty and "Unsaved changes · Save targets to apply." or "Auto buys only on future visits, within your limit.")
         color(frame.settingsStatus,dirty and "amber" or "muted")
-        for _,w in ipairs({frame.auto,frame.ammo,frame.capInput,frame.custom,frame.customAdd}) do w:SetEnabled(not engine.running) end
+        for _,w in ipairs({frame.auto,frame.ammo,frame.capInput,frame.custom,frame.customAdd,frame.vendor,frame.copyProfile,frame.pasteProfile}) do w:SetEnabled(not engine.running) end
         frame.save:SetEnabled(dirty and not engine.running)
         frame.discard:SetEnabled(dirty and not engine.running)
+    elseif shopping then
+        frame.total:SetText("Session: "..engine.sessionUnits.." items / "..money(engine.sessionCost))
     else
         frame.total:SetText("Total "..money(shownPlan.total).."  ·  Visit spent "..money(engine.reserved))
         frame.buy:SetText(#shownPlan.actions>0 and "Buy all "..#shownPlan.actions.." listed" or "Nothing to buy")
-        frame.buy:SetEnabled(not engine.running and #shownPlan.actions>0)
+        frame.buy:SetEnabled(not engine.running and not (EasyVendorSuite and EasyVendorSuite.active) and #shownPlan.actions>0)
         frame.stop:SetEnabled(engine.running)
     end
     updating=false
@@ -787,6 +860,7 @@ positionPanel=function(requireMerchant)
 end
 local function showPanel(which)
     if dirty then notify("Unsaved targets discarded.") end
+    pasteArmed=false;frame.pasteProfile:SetText("Paste targets");frame.vendorPicker:Hide()
     draft=nil; dirty=false; mode=nil;page=1
     frame:Show(); switch(which or "preview")
 end
@@ -822,7 +896,7 @@ local function openVendorPanel(visit,tries)
         -- repositioning the visible panel. Do not start auto while it is hidden.
         if api.After then
             api.After(0.5,function()
-                if engine.visit==visit and engine.open then refresh(); startAuto(visit,1) end
+                if engine.visit==visit and engine.open then refresh(); if not (EasyVendorSuite and EasyVendorSuite:Enabled()) then startAuto(visit,1) end end
             end)
         end
     elseif tries<10 and api.After then
@@ -863,17 +937,22 @@ events:SetScript("OnEvent",function(_,event,arg)
     if event=="ADDON_LOADED" and arg==addon then
         profile=ER.NormalizeDatabase(EasyRestockDB,api.Class())
         EasyRestockDB=profile
+        if type(EasyRestockSharedDB)~="table" then EasyRestockSharedDB={} end
         engine=E.New(api,profile,function() refresh() end)
         ER.Instance=engine
         SLASH_EASYRESTOCK1="/er"; SLASH_EASYRESTOCK2="/easyrestock"
         SlashCmdList.EASYRESTOCK=function(command)
+            if command=="session" then
+                notify("Confirmed session: "..engine.sessionUnits.." items, "..engine.sessionOrders.." purchases, "..money(engine.sessionCost)..".")
+                return
+            end
             if command=="resetpending" then
                 if engine:ClearUncertain() then notify("Previous purchase acknowledged. Verify bags and review the preview.") end
                 return
             end
             if engine.running then engine:Stop("Stopped by player.") end
             if engine.open then engine.attempted=true end
-            openPanel(command=="preview" and "preview" or "settings")
+            openPanel(command=="shopping" and "shopping" or command=="preview" and "preview" or "settings")
         end
     elseif engine and event=="MERCHANT_SHOW" then
         if not engine:Open() then return end
@@ -896,3 +975,23 @@ events:SetScript("OnEvent",function(_,event,arg)
         event=="PLAYER_MONEY" or event=="GET_ITEM_INFO_RECEIVED") then refresh()
     end
 end)
+
+function ER.RunCoordinated(done)
+    local visit=engine and engine.visit
+    local function attempt(tries)
+        if not engine or not engine.open or engine.visit~=visit or not EasyVendorSuite.active then done(false,0);return end
+        if not profile.auto or engine.attempted then done(true,0);return end
+        if not engine:Compatible() then done(false,0);return end
+        local plan=engine:Plan()
+        if (plan.loading or not frame or not frame:IsShown()) and tries<6 and api.After then
+            api.After(0.25,function() attempt(tries+1) end);return
+        end
+        if plan.loading or engine.uncertain or not frame or not frame:IsShown() then done(false,0);return end
+        if #plan.actions==0 then engine.attempted=true;done(true,0);return end
+        engine.suiteBefore=engine.sessionCost
+        engine.suiteDone=done
+        if not engine:Start(plan.signature,true) then engine.suiteDone=nil;done(false,0) end
+    end
+    attempt(0)
+end
+function ER.RefreshPanel() refresh() end
