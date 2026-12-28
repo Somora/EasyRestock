@@ -42,6 +42,10 @@ function ER.NormalizeProfile(raw, class)
     if type(raw) ~= "table" then return p end
     p.auto = raw.auto == true
     p.cap = int(raw.cap, 0, C.maxCap) or p.cap
+    -- Older profiles lack reserve. Invalid saved reserves disable auto and
+    -- retain the highest configurable reserve until a manual review.
+    p.reserve = raw.reserve == nil and 0 or (int(raw.reserve, 0, C.maxCap) or C.maxCap)
+    if raw.reserve~=nil and not int(raw.reserve,0,C.maxCap) then p.auto=false end
     if ordinary(raw.theme) and (raw.theme=="teal" or raw.theme=="classic" or raw.theme=="contrast"
         or raw.theme=="wow" or raw.theme=="class") then
         p.theme=raw.theme
@@ -81,12 +85,38 @@ local function snapshot(p)
     end
     return r
 end
+local categories={food=true,water=true,arrows=true,bullets=true}
+local function vendorRecord(v)
+    if not ordinary(v) or type(v)~="table" or not str(v.name) or #v.name>120 then return nil end
+    local zone=str(v.zone)
+    local x,y=int(v.x,0,1000),int(v.y,0,1000)
+    return {name=v.name,zone=zone and #zone<=120 and zone or nil,
+        x=x and y and x or nil,y=x and y and y or nil,
+        category=ordinary(v.category) and categories[v.category] and v.category or nil,
+        seen=int(v.seen,0,10000000000) or 0}
+end
+local function pruneVendors(history)
+    local ids={}; for id in pairs(history) do ids[#ids+1]=id end
+    table.sort(ids,function(a,b)
+        local va,vb=history[a],history[b]
+        if va.seen~=vb.seen then return va.seen>vb.seen end
+        return a<b
+    end)
+    for i=151,#ids do history[ids[i]]=nil end
+end
 function ER.NormalizeDatabase(raw,class)
     local p=ER.NormalizeProfile(raw,class)
     p.vendorSuite=type(raw)=="table" and raw.vendorSuite==true or false
     p.activeProfile="Leveling"
     p.warningPercent=0
     p.profiles={}
+    p.vendorHistory={}
+    if type(raw)=="table" and type(raw.vendorHistory)=="table" then
+        for id,v in pairs(raw.vendorHistory) do
+            if int(id,1,2147483647) then p.vendorHistory[id]=vendorRecord(v) end
+        end
+        pruneVendors(p.vendorHistory)
+    end
     if type(raw)=="table" then
         p.warningPercent=int(raw.warningPercent,0,100) or 0
         for _,name in ipairs(ER.ProfileNames) do
@@ -136,7 +166,7 @@ function E.New(adapter, profile, onChange)
     return setmetatable({
         api=adapter, profile=profile, onChange=onChange or function() end,
         visit=0, open=false, attempted=false, reserved=0,
-        running=false, token=0, sessionCost=0, sessionUnits=0, sessionOrders=0,
+        running=false, excluded={}, token=0, sessionCost=0, sessionUnits=0, sessionOrders=0,
     }, E)
 end
 
@@ -153,6 +183,7 @@ function E:Open()
     self.open, self.attempted, self.running = true, false, false
     self.reserved, self.pending, self.queue = 0, nil, nil
     self.message = nil
+    self.excluded={}
     self:Notify()
     return true
 end
@@ -166,8 +197,6 @@ function E:Stop(message,success)
     self.running, self.pending, self.queue = false, nil, nil
     self.message = message
     self:Notify()
-    local done=self.suiteDone;self.suiteDone=nil
-    if done then done(success==true,self.sessionCost-(self.suiteBefore or self.sessionCost)) end
     local done=self.suiteDone;self.suiteDone=nil
     if done then done(success==true,self.sessionCost-(self.suiteBefore or self.sessionCost)) end
 end
@@ -203,31 +232,70 @@ end
 
 function E:Offer(index, level)
     local v = safe(self.api.Offer,index)
-    if type(v) ~= "table" then return nil,true end
-    if not str(v.name) or
-        not int(v.price,1,2147483647) or not int(v.pack,1,100000) or
-        not int(v.stock,-1,100000000) or not int(v.maxUnits,1,1000000) or
-        v.maxUnits < v.pack or not ordinary(v.extended) or v.extended ~= false or
-        not ordinary(v.currency) or v.currency ~= nil or not ordinary(v.spellID) or v.spellID ~= nil or
-        not ordinary(v.questStart) or v.questStart ~= false or
-        not ordinary(v.purchasable) or v.purchasable ~= true or
-        not ordinary(v.usable) or v.usable ~= true then
-        return nil
+    if type(v) ~= "table" or not ordinary(v) then return nil,true,"Vendor data loading" end
+    local id=int(v.id,1,2147483647)
+    if not str(v.name) or not int(v.price,1,2147483647) or not int(v.pack,1,100000) or
+        not int(v.stock,-1,100000000) or not int(v.maxUnits,1,1000000) or v.maxUnits<v.pack then
+        return nil,false,"Invalid vendor price / pack / stock",id
     end
-    if v.stock ~= -1 and v.stock < v.pack then return nil end
-    if not int(v.id,1,2147483647) then return nil,true end
-    local m = metadata(self.api,v.id)
-    if not m then return nil,true end
-    if m.minLevel > level then return nil end
+    if not ordinary(v.extended) or v.extended~=false or not ordinary(v.currency) or v.currency~=nil
+        or not ordinary(v.spellID) or v.spellID~=nil then return nil,false,"Non-gold or extended cost",id end
+    if not ordinary(v.questStart) or v.questStart~=false then return nil,false,"Quest item / unknown safety",id end
+    if not ordinary(v.purchasable) or v.purchasable~=true or not ordinary(v.usable) or v.usable~=true then
+        return nil,false,"Cannot buy or use item",id
+    end
+    if v.stock ~= -1 and v.stock < v.pack then return nil,false,"Vendor sold out",id end
+    -- Readable non-item or ineligible offers do not block valid auto plans.
+    if not id then return nil,true,"Item data loading" end
+    local m=metadata(self.api,id)
+    if not m then return nil,true,"Item data loading",id end
+    if m.minLevel>level then return nil,false,"Required level too high",id end
     return {
-        id=v.id, name=m.name, index=index, price=v.price, pack=v.pack,
-        stock=v.stock, maxUnits=v.maxUnits, minLevel=m.minLevel,
-        itemLevel=m.itemLevel, category=C.Category(v.id,m.classID,m.subclassID),
+        id=id,name=m.name,index=index,price=v.price,pack=v.pack,
+        stock=v.stock,maxUnits=v.maxUnits,minLevel=m.minLevel,
+        itemLevel=m.itemLevel,category=C.Category(id,m.classID,m.subclassID),
     }
 end
 
 local function available(offer)
     return offer.stock == -1 and C.maxTarget or offer.stock
+end
+
+-- Selection belongs to this merchant visit, not to the saved targets.
+function E:ToggleSelection(key)
+    if not self:Compatible() or self.running or type(key)~="string" then return false end
+    local selectable=false
+    for _,row in ipairs(self:Plan().rows) do
+        if row.key==key and row.selectable then selectable=true;break end
+    end
+    if not selectable then return false end
+    self.excluded[key]=not self.excluded[key] or nil
+    self.attempted=true -- manual selection cancels any delayed auto attempt
+    self.message=nil
+    self:Notify()
+    return true
+end
+function E:RememberVendor(offers)
+    local location=vendorRecord(safe(self.api.Vendor))
+    if not location then return end
+    local history=self.profile.vendorHistory
+    if type(history)~="table" then history={}; self.profile.vendorHistory=history end
+    for _,offer in ipairs(offers) do
+        history[offer.id]={name=location.name,zone=location.zone,x=location.x,y=location.y,
+            seen=location.seen,category=offer.category}
+    end
+    pruneVendors(history)
+end
+function E:LastVendor(id,category)
+    local history=self.profile.vendorHistory or {}
+    if id then return history[id],id end
+    local best,bestID
+    for itemID,v in pairs(history) do
+        if v.category==category and (not best or v.seen>best.seen or (v.seen==best.seen and itemID<bestID)) then
+            best,bestID=v,itemID
+        end
+    end
+    return best,bestID
 end
 
 function E:Count(id)
@@ -269,13 +337,14 @@ end
 
 -- Independent advisory scan: count all usable ranks carried, even away from
 -- a merchant. This is intentionally not used for purchase eligibility.
-function E:StockRows()
+function E:StockRows(includeDisabled)
     local p,api=self.profile,self.api
     local result={}
 
     local level,class=int(safe(api.Level),1,1000),str(safe(api.Class))
     if not level or not class then return result end
     local counts={food=0,water=0,arrows=0,bullets=0}
+    local representative={}
     local valid=true
     local ids=safe(api.BagIDs)
     if type(ids)~="table" then valid=false else
@@ -290,28 +359,36 @@ function E:StockRows()
                 if cat then
                     local m,n=metadata(api,id),self:Count(id)
                     if not m or n==nil then valid=false;break end
-                    if m.minLevel<=level then counts[cat]=counts[cat]+n end
+                    if m.minLevel<=level then
+                        counts[cat]=counts[cat]+n
+                        local old=representative[cat]
+                        if not old or compareRank(m,old) or (m.minLevel==old.minLevel and m.itemLevel==old.itemLevel and id<old.id) then
+                            representative[cat]={id=id,minLevel=m.minLevel,itemLevel=m.itemLevel}
+                        end
+                    end
                 end
             end
         end
     end
-    local function add(key,label,target,count)
-        if target>0 then
-            result[key]={label=label,target=target,count=count}
+    local function add(key,label,target,count,id,category)
+        if includeDisabled or target>0 then
+            local vendor,seenID=self:LastVendor(id,category)
+            if not vendor and category then vendor,seenID=self:LastVendor(nil,category) end
+            result[key]={label=label,target=target,count=count,id=id or seenID,vendor=vendor,vendorID=seenID}
         end
     end
     do
-        add("food","Food",p.targets.food,valid and counts.food or nil)
-        add("water","Water",p.targets.water,valid and counts.water or nil)
+        add("food","Food",p.targets.food,valid and counts.food or nil,valid and representative.food and representative.food.id,"food")
+        add("water","Water",p.targets.water,valid and counts.water or nil,valid and representative.water and representative.water.id,"water")
         local cat=p.ammoMode=="auto" and safe(api.AmmoCategory) or p.ammoMode
-        add("ammo","Ammo",p.targets.ammo,valid and counts[cat] or nil)
+        add("ammo","Ammo",p.targets.ammo,valid and counts[cat] or nil,valid and representative[cat] and representative[cat].id,cat)
     end
     for _,r in ipairs(C.class[class] or {}) do
-        if level>=r.level then add("r"..r.id,r.name,p.reagents[r.id] or 0,self:Count(r.id)) end
+        if includeDisabled or level>=r.level then add("r"..r.id,r.name,p.reagents[r.id] or 0,self:Count(r.id),r.id) end
     end
     for id,target in pairs(p.custom) do
         local m=metadata(api,id)
-        add("c"..id,m and m.name or ("Item #"..id),target,self:Count(id))
+        add("c"..id,m and m.name or ("Item #"..id),target,self:Count(id),id)
     end
     return result
 end
@@ -328,7 +405,7 @@ function E:ShoppingList()
     for key,v in pairs(self:StockRows()) do
         if v.count==nil or v.count<v.target then
             rows[#rows+1]={key=key,label=v.label,target=v.target,count=v.count,
-                need=v.count and v.target-v.count or nil}
+                need=v.count and v.target-v.count or nil,id=v.id,vendor=v.vendor,vendorID=v.vendorID}
         end
     end
     table.sort(rows,function(a,b) return a.key<b.key end)
@@ -336,7 +413,7 @@ function E:ShoppingList()
 end
 
 local function fingerprint(plan)
-    local tokens = { tostring(plan.visit or 0), tostring(plan.total or 0), tostring(plan.cap or 0) }
+    local tokens = { tostring(plan.visit or 0), tostring(plan.total or 0), tostring(plan.cap or 0), tostring(plan.reserve or 0) }
     for _, a in ipairs(plan.actions) do
         tokens[#tokens+1] = table.concat({a.key,a.id,a.index,a.units,a.price,a.pack,a.count,a.target},":")
     end
@@ -346,7 +423,7 @@ end
 -- Preview is a bounded plan, not an instruction to spend. A later manual
 -- click must re-plan and match this fingerprint before any purchase.
 function E:Plan()
-    local plan = {rows={},actions={},total=0,visit=self.visit,cap=self.profile.cap}
+    local plan = {rows={},actions={},total=0,visit=self.visit,cap=self.profile.cap,reserve=self.profile.reserve or 0}
     if not self:Compatible() then plan.reason="Open a merchant outside combat."; plan.signature=fingerprint(plan); return plan end
     local api, p = self.api,self.profile
     if self.uncertain then
@@ -368,10 +445,16 @@ function E:Plan()
         plan.signature=fingerprint(plan)
         return plan
     end
-    local offers,byID={},{}
+    local offers,byID,skipped,skippedCategory={},{},{},{}
     local loading=false
     for i=1,n do
-        local o,missing=self:Offer(i,level)
+        local o,missing,reason,id=self:Offer(i,level)
+        if id and reason then
+            skipped[id]=reason
+            local m=metadata(api,id)
+            local category=m and C.Category(id,m.classID,m.subclassID)
+            if category then skippedCategory[category]=skippedCategory[category] or reason end
+        end
         if missing then loading=true end
         if o then
             offers[#offers+1]=o
@@ -384,30 +467,60 @@ function E:Plan()
     if loading then plan.reason="Item data is loading; refresh for more offers." end
     if n == 0 then plan.reason="This merchant has no visible items." end
 
-    local budget=math.max(0,math.min(funds,p.cap-self.reserved))
+    self:RememberVendor(offers)
+    local reserve=p.reserve or 0
+    local availableFunds=math.max(0,funds-reserve)
+    local capFunds=math.max(0,p.cap-self.reserved)
+    local budget=math.min(availableFunds,capFunds)
+    local advisory=self:StockRows()
     local used={}
-    local function add(key,label,target,offer,count,countCategory,unavailable)
-        local row={key=key,label=label,target=target,count=count,units=0,cost=0,
-            name=offer and offer.name or nil,status=unavailable}
+    local function add(key,label,target,offer,count,countCategory,unavailable,exactID)
+        local stock=advisory[key]
+        local id=offer and offer.id or exactID or stock and stock.id
+        local vendor,vendorID=self:LastVendor(id,countCategory)
+        if not vendor and not offer and stock then vendor,vendorID=stock.vendor,stock.vendorID end
+        local row={key=key,label=label,target=target,count=offer and count or (count~=nil and count or stock and stock.count),units=0,cost=0,
+            id=id,name=offer and offer.name or nil,status=unavailable,vendor=vendor,vendorID=vendorID}
+        if offer then row.count=count end
         plan.rows[#plan.rows+1]=row
         if row.status then return end
         if target <= 0 then row.status="Disabled"; return end
-        if not offer then row.status="Not available here"; return end
+        if not offer and row.count~=nil and row.count>=target then row.status="Target met (carried)"; return end
+        if not offer then row.status=skipped[id] or skippedCategory[countCategory] or (loading and "Vendor data loading" or "Not available / eligible here"); return end
         if used[offer.id] then row.status="Already covered by another target"; return end
         used[offer.id]=true
         if count == nil then row.status="Stock count unavailable"; return end
         if count >= target then row.status="Stocked"; return end
         local need=target-count
+        row.selectable=need>=offer.pack
+        row.selected=not self.excluded[key]
+        if not row.selected then row.status="Skipped this visit"; return end
+        local remainingCash=math.max(0,availableFunds-plan.total)
+        local remainingCap=math.max(0,capFunds-plan.total)
+        local function limitingReason()
+            if need<offer.pack then return "Vendor pack exceeds target" end
+            if available(offer)<offer.pack then return "Vendor stock insufficient" end
+            if remainingCash<offer.price then return reserve>0 and "Gold reserve / low funds" or "Not enough gold" end
+            if remainingCap<offer.price then return "Visit spending limit" end
+            return "Vendor stock insufficient"
+        end
         local packs=math.min(math.floor(need/offer.pack),math.floor(available(offer)/offer.pack),
             math.floor(budget/offer.price))
         if packs <= 0 then
-            row.status=need<offer.pack and "Vendor pack exceeds target" or "Spending cap / funds / stock"
+            row.status=limitingReason()
             return
         end
         local units=packs*offer.pack
         local cost=packs*offer.price
         row.units,row.cost,row.status=units,cost,"Ready"
-        if units<need then row.status="Partial (pack / funds / stock)" end
+        if units<need then
+            local remainder=need-units
+            local reason=remainder<offer.pack and "Pack rounding"
+                or available(offer)-units<offer.pack and "Limited vendor stock"
+                or remainingCash-cost<offer.price and (reserve>0 and "Gold reserve / low funds" or "Not enough gold")
+                or remainingCap-cost<offer.price and "Visit spending limit" or "Partial stock"
+            row.status="Partial: "..reason
+        end
         budget,plan.total=budget-cost,plan.total+cost
         plan.actions[#plan.actions+1]={
             key=key,id=offer.id,index=offer.index,name=offer.name,units=units,
@@ -444,7 +557,7 @@ function E:Plan()
         local t=p.reagents[entry.id] or 0
         if t>0 then
             if level<entry.level then add("r"..entry.id,entry.name,t,nil,nil,nil,"Below suggested class level")
-            else add("r"..entry.id,entry.name,t,byID[entry.id],self:Count(entry.id)) end
+            else add("r"..entry.id,entry.name,t,byID[entry.id],self:Count(entry.id),nil,nil,entry.id) end
         end
     end
     local ids={}
@@ -452,7 +565,7 @@ function E:Plan()
     table.sort(ids)
     for _, id in ipairs(ids) do
         local m=metadata(api,id)
-        add("c"..id,m and m.name or ("Item #"..id),p.custom[id],byID[id],self:Count(id))
+        add("c"..id,m and m.name or ("Item #"..id),p.custom[id],byID[id],self:Count(id),nil,nil,id)
     end
     plan.signature=fingerprint(plan)
     return plan
@@ -525,7 +638,7 @@ function E:Step(token)
     local capLeft=math.max(0,self.profile.cap-self.reserved)
     local packs=math.min(math.floor(a.units/o.pack),math.floor(math.max(0,a.target-count)/o.pack),
         math.floor(available(o)/o.pack),math.floor(o.maxUnits/o.pack),
-        math.floor(math.min(funds,capLeft)/o.price))
+        math.floor(math.min(math.max(0,funds-(self.profile.reserve or 0)),capLeft)/o.price))
     if packs<=0 then
         if count>=a.target then table.remove(self.queue,1); self:Schedule(token)
         else self:Stop("Target, stock or spending limit reached. Stopped.") end

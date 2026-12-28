@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — stable candidate
+
+- Per-visit item selection and selected purchase preview.
+- Optional persistent gold reserve, verified before each purchase, with precise skip and partial-fill reasons.
+- Native item icons and item tooltips in all tabs, stock status colors and local last-observed vendor hints.
+
 ## 0.3.0 - beta
 
 - Shopping list, vendor offer picker, and account-wide profile-target clipboard for alts.

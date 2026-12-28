@@ -99,6 +99,100 @@ class RestockTests(unittest.TestCase):
         f:drain()
         assert(e.sessionUnits==10 and e.uncertain)
         ''',self.fixture)
+    def test_selected_plan_reallocates_cap_and_resets_on_new_visit(self):
+        self.lua.execute(r'''
+        local F=...
+        local f=F.new();local e,p=f.engine,f.profile
+        p.cap=200
+        p.custom[70001]=2;p.custom[70002]=2
+        f:add(70001,"One",0,1,7,0,100,1,-1,1)
+        f:add(70002,"Two",0,1,7,0,100,1,-1,1)
+        assert(e:Plan().actions[1].id==70001)
+        local old=e:Plan().signature
+        assert(e:ToggleSelection("c70001") and e.attempted)
+        local plan=e:Plan()
+        assert(plan.actions[1].id==70002 and plan.total==200)
+        assert(not e:Start(old,false) and #f.calls==0)
+        assert(e:Start(plan.signature,false));f:drain()
+        assert((f.stock[70001] or 0)==0 and f.stock[70002]==2)
+        e:Close();e:Open()
+        assert(e:Plan().actions[1].id==70001 and not e.excluded.c70001)
+        ''',self.fixture)
+
+    def test_gold_reserve_applies_to_manual_and_auto_purchase_and_reread(self):
+        self.lua.execute(r'''
+        local F,ER=...
+        local f=F.new();local e,p=f.engine,f.profile
+        p.custom[70001]=10;p.reserve=800;f.money=1000
+        f:add(70001,"Supply",0,1,7,0,100,1,-1,1)
+        assert(e:Plan().total==200)
+        assert(e:Start(e:Plan().signature,false));f:drain()
+        assert(f.money==800 and #f.calls==2)
+        assert(e:Plan().rows[4].status=="Gold reserve / low funds")
+        e:Close();e:Open();p.auto=true;f.money=900
+        assert(e:Start(e:Plan().signature,true));f:drain()
+        assert(f.money==800 and #f.calls==3)
+        e:Close();e:Open();f.money=1100
+        assert(e:Start(e:Plan().signature,false))
+        p.reserve=1000;f:drain()
+        assert(f.money==1000 and #f.calls==4)
+        local migrated=ER.NormalizeDatabase({reserve=12345},"MAGE")
+        assert(migrated.reserve==12345)
+        assert(ER.SwitchProfile(migrated,"Raid","MAGE") and migrated.reserve==12345)
+        assert(ER.NormalizeProfile({},"MAGE").reserve==0)
+        local invalid=ER.NormalizeProfile({reserve=-1,auto=true},"MAGE")
+        assert(invalid.reserve==ER.Catalog.maxCap and not invalid.auto)
+        ''',self.fixture,self.er)
+
+    def test_vendor_memory_local_bounded_and_advisory(self):
+        self.lua.execute(r'''
+        local F,ER=...
+        local f=F.new();local e,p=f.engine,f.profile
+        p.targets.food=10;p.custom[70001]=5
+        f:add(4540,"Bread",0,1,0,0)
+        f:add(70001,"Supply",0,1,7,0)
+        f.api.Vendor=function() return {name="Merchant",zone="Elwynn",x=543,y=321,seen=123} end
+        local plan=e:Plan()
+        assert(plan.rows[1].id==4540 and plan.rows[1].vendor.name=="Merchant")
+        assert(p.vendorHistory[70001].zone=="Elwynn")
+        e:Close()
+        local shopping=e:ShoppingList()
+        assert(#shopping==2 and shopping[1].vendor.name=="Merchant")
+        assert(shopping[2].id==4540 and shopping[2].vendor.x==543)
+        local saved=ER.NormalizeDatabase(p,"MAGE")
+        assert(saved.vendorHistory[70001].seen==123)
+        for id=1,151 do saved.vendorHistory[id]={name="Vendor",seen=id} end
+        saved.vendorHistory[152]={name="",seen=200}
+        local normalized=ER.NormalizeDatabase(saved,"MAGE")
+        local count=0;for _ in pairs(normalized.vendorHistory) do count=count+1 end
+        assert(count==150 and not normalized.vendorHistory[152])
+        ''',self.fixture,self.er)
+
+    def test_known_nonitem_offer_does_not_block_auto_restock(self):
+        self.lua.execute(r'''
+        local F=...
+        local f=F.new();f.profile.custom[70001]=2;f.profile.auto=true
+        f:add(70001,"Supply",0,1,7,0)
+        f.offers[2]={name="Other currency",price=100,pack=1,stock=-1,maxUnits=1,
+            extended=true,questStart=false,purchasable=true,usable=true}
+        local plan=f.engine:Plan()
+        assert(not plan.loading and #plan.actions==1)
+        assert(f.engine:Start(plan.signature,true));f:drain()
+        assert(f.stock[70001]==2)
+        ''',self.fixture)
+    def test_specific_skip_reasons(self):
+        self.lua.execute(r'''
+        local F=...
+        local f=F.new();f.profile.custom[70001]=5
+        local v=f:add(70001,"Supply",0,1,7,0,100,5,0,5)
+        local e=f.engine
+        assert(e:Plan().rows[4].status=="Vendor sold out")
+        v.stock=10;v.extended=true
+        assert(e:Plan().rows[4].status=="Non-gold or extended cost")
+        v.extended=false;f.profile.custom[70001]=1
+        assert(e:Plan().rows[4].status=="Vendor pack exceeds target")
+        ''',self.fixture)
+
     def test_best_food_and_water_use_live_required_level_and_price(self):
         self.lua.execute(r'''
         local F=...
@@ -301,6 +395,8 @@ function methods:SetPoint(...) self.point={...}; self.pointCalls=(self.pointCall
 function methods:ClearAllPoints() self.point=nil end
 function methods:SetColorTexture(...) self.rgba={...} end
 function methods:SetTexture(path) self.texture=path end
+function methods:SetChecked(value) self.checked=value end
+function methods:GetChecked() return self.checked end
 function methods:SetTexCoord(...) self.texCoord={...} end
 function methods:SetBackdrop(value) self.backdrop=value end
 function methods:SetBackdropColor(...) self.backdropRGBA={...} end
@@ -394,6 +490,65 @@ function Mock.drain() local n=0;while #timers>0 do n=n+1;assert(n<100);table.rem
 '''
 
 class AddonEntryTests(unittest.TestCase):
+    def test_item_icons_selection_reserve_and_vendor_tooltip_entrypoint(self):
+        self._entry(r'''
+        local ER=...
+        C_Item.GetItemIconByID=function(id) return 100000+id end
+        UnitName=function(unit) assert(unit=="npc");return "Helpful vendor" end
+        GetRealZoneText=function() return "Elwynn" end
+        GetServerTime=function() return 12345 end
+        C_Map={GetBestMapForUnit=function()return 1 end,
+            GetPlayerMapPosition=function()return {GetXY=function()return 0.543,0.321 end} end}
+        local tip
+        GameTooltip={SetOwner=function()end,SetItemByID=function(_,id)tip=id end,SetText=function()end,
+            AddLine=function(_,line) Mock.tipLine=line end,Show=function()end}
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        Mock.fire(ER,"MERCHANT_SHOW");Mock.drain()
+        local f=EasyRestockFrame
+        assert(f.rows[1].itemID==4540 and f.rows[1].icon.texture==104540)
+        assert(f.rows[1].select:GetChecked() and f.rows[1].select:IsShown())
+        assert(f.rows[1].detail.textRGBA[1]==1 and f.rows[1].detail.textRGBA[2]>0)
+        f.rows[1].container.scripts.OnEnter(f.rows[1].container)
+        assert(tip==4540 and Mock.tipLine:find("Helpful vendor",1,true))
+        assert(Mock.tipLine:find("54.3, 32.1",1,true))
+        f.rows[1].select:Click()
+        assert(not f.rows[1].select:GetChecked() and f.rows[1].detail:GetText():find("Skipped",1,true))
+        assert(f.buy:GetText()=="Buy selected (1)")
+        f.buy:Click();Mock.drain()
+        assert(#Mock.purchases==1 and Mock.purchases[1].index==2)
+        assert(f.rows[3].detail.textRGBA[2]>f.rows[3].detail.textRGBA[1])
+        f.settings:Click()
+        assert(f.reserveInput:GetText()=="0")
+        f.reserveInput:UserText("-1");f.save:Click();assert(EasyRestockDB.reserve==0)
+        f.reserveInput:UserText("0.96");f.save:Click();assert(EasyRestockDB.reserve==9600)
+        assert(f.rows[1].icon.texture==104540)
+        f.shopping:Click()
+        local found=false
+        for _,r in ipairs(f.rows) do
+            if r.container:IsShown() and r.itemID==4540 then
+                assert(r.icon.texture==104540 and r.tooltip:find("Helpful vendor",1,true));found=true
+            end
+        end
+        assert(found)
+        f.preview:Click()
+        Mock.fire(ER,"MERCHANT_CLOSED");Mock.fire(ER,"MERCHANT_SHOW");Mock.drain()
+        assert(f.rows[1].select:GetChecked())
+        f.buy:Click();Mock.drain()
+        assert(Mock.money>=9600)
+        ''')
+    def test_coordinated_purchase_respects_reserve(self):
+        self._entry(r'''
+        local ER=...
+        EasyVendorSuite={active=true,Enabled=function()return true end,ExternalRisk=function()return false end}
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        EasyRestockDB.reserve=9800;EasyRestockDB.auto=true
+        Mock.fire(ER,"MERCHANT_SHOW");Mock.drain()
+        local completed,cost,calls
+        calls=0
+        ER.RunCoordinated(function(ok,spent) completed=ok;cost=spent;calls=calls+1 end)
+        Mock.drain()
+        assert(completed==true and cost==200 and Mock.money==9800 and calls==1)
+        ''')
     def test_vendor_picker_shopping_tab_and_account_clipboard(self):
         lua=LuaRuntime(unpack_returned_tuples=True)
         lua.execute(UI_MOCKS)

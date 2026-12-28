@@ -28,6 +28,33 @@ function api.Class()
 end
 function api.Money() return safe(GetMoney) end
 function api.NumOffers() return safe(GetMerchantNumItems) end
+function api.Icon(id)
+    if not id then return nil end
+    local texture=safe(C_Item and C_Item.GetItemIconByID or GetItemIcon,id)
+    if not int(texture,1,2147483647) and not str(texture) then
+        local _,_,_,_,icon=safe(C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant,id)
+        texture=icon
+    end
+    if int(texture,1,2147483647) or str(texture) then return texture end
+end
+function api.Vendor()
+    -- The NPC unit is the actual interaction, not the player's selected target.
+    if not api.Visible() then return nil end
+    local name=str(safe(UnitName,"npc"))
+    if not name then return nil end
+    local zone=str(safe(GetRealZoneText)) or str(safe(GetZoneText))
+    local x,y
+    local map=C_Map and safe(C_Map.GetBestMapForUnit,"player")
+    if int(map,1,2147483647) then
+        local pos=safe(C_Map.GetPlayerMapPosition,map,"player")
+        if ordinary(pos) and type(pos)=="table" then
+            local px,py=safe(pos.GetXY,pos)
+            if ordinary(px) and ordinary(py) and type(px)=="number" and type(py)=="number"
+                and px>=0 and px<=1 and py>=0 and py<=1 then x,y=math.floor(px*1000+0.5),math.floor(py*1000+0.5) end
+        end
+    end
+    return {name=name,zone=zone,x=x,y=y,seen=int(safe(GetServerTime),0,10000000000) or int(safe(time),0,10000000000) or 0}
+end
 
 function api.Count(id)
     if C_Item and type(C_Item.GetItemCount)=="function" then
@@ -191,6 +218,7 @@ local activeTheme="teal"
 local colors=palettes.teal
 local textStyles,textureStyles,nativeSurfaces,nativeButtons={},{},{},{}
 local function paletteColor(c)
+    if c=="good" then return {0.50,0.94,0.57,1} end
     return colors[c] or (c=="stripe" and colors.teal) or colors.text
 end
 local function color(o,c)
@@ -343,6 +371,7 @@ local function sortedCustom()
     for id in pairs(profile.custom) do ids[#ids+1]=id end
     table.sort(ids); return ids
 end
+local familyIcon={food=4540,water=159,ammo=2512}
 local function targetRows()
     local rows={
         {key="food",name="Food",detail="Best usable tier",value=profile.targets.food},
@@ -350,11 +379,11 @@ local function targetRows()
         {key="ammo",name="Ammunition",detail="Matches your ranged weapon",value=profile.targets.ammo},
     }
     for _,r in ipairs(C.class[api.Class()] or {}) do
-        rows[#rows+1]={key="r"..r.id,name=r.name,detail="Class reagent · level "..r.level,value=profile.reagents[r.id] or 0}
+        rows[#rows+1]={key="r"..r.id,name=r.name,detail="Class reagent · level "..r.level,value=profile.reagents[r.id] or 0,id=r.id}
     end
     for _,id in ipairs(sortedCustom()) do
         local m=api.Item(id)
-        rows[#rows+1]={key="c"..id,name=m and m.name or "Item #"..id,detail="Custom item · 0 removes it",value=profile.custom[id]}
+        rows[#rows+1]={key="c"..id,name=m and m.name or "Item #"..id,detail="Custom item · 0 removes it",value=profile.custom[id],id=id}
     end
     return rows
 end
@@ -363,9 +392,10 @@ local function newDraft()
     if frame then
         for _,row in ipairs(frame.rows or {}) do row.input:ClearFocus() end
         if frame.capInput then frame.capInput:ClearFocus() end
+        if frame.reserveInput then frame.reserveInput:ClearFocus() end
         if frame.warningInput then frame.warningInput:ClearFocus() end
     end
-    draft={quantities={},cap=gold(profile.cap),auto=profile.auto,ammo=profile.ammoMode,warning=tostring(profile.warningPercent)}
+    draft={quantities={},cap=gold(profile.cap),reserve=gold(profile.reserve or 0),auto=profile.auto,ammo=profile.ammoMode,warning=tostring(profile.warningPercent)}
     dirty=false
 end
 local function changed()
@@ -383,6 +413,12 @@ local function saveDraft()
     if not cap then
         frame.settingsStatus:SetText("Enter a gold limit from 0 to 10000.")
         color(frame.settingsStatus,"amber"); return false
+    end
+    local r=tonumber(draft.reserve)
+    local reserve=r and ordinary(r) and r==r and r>=0 and r<=C.maxCap/10000 and int(math.floor(r*10000+0.5),0,C.maxCap)
+    if not reserve then
+        frame.settingsStatus:SetText("Enter a gold reserve from 0 to 10000.")
+        color(frame.settingsStatus,"amber");return false
     end
     local warning=int(tonumber(draft.warning),0,100)
     if warning==nil then
@@ -406,7 +442,7 @@ local function saveDraft()
             local id=tonumber(key:sub(2)); profile.custom[id]=n>0 and n or nil
         end
     end
-    profile.cap=cap; profile.auto=draft.auto; profile.ammoMode=draft.ammo; profile.warningPercent=warning
+    profile.cap=cap; profile.reserve=reserve; profile.auto=draft.auto; profile.ammoMode=draft.ammo; profile.warningPercent=warning
     engine.attempted=true; newDraft(); refresh(); checkStock(true)
     frame.settingsStatus:SetText("Saved. Auto changes apply next merchant visit.")
     return true
@@ -473,11 +509,16 @@ local function createUI()
         local y=119+(i-1)*35
         row.container=CreateFrame("Frame",nil,frame); place(row.container,frame,12,y,350,34)
         box(row.container,i%2==1 and "card" or "bg")
-        row.name=label(row.container,"",8,3,336,"GameFontHighlight")
+        row.icon=row.container:CreateTexture(nil,"ARTWORK");place(row.icon,row.container,3,2,30,30)
+        row.icon:SetTexCoord(0.06,0.94,0.06,0.94)
+        row.name=label(row.container,"",40,3,268,"GameFontHighlight")
         if row.name.SetMaxLines then row.name:SetMaxLines(1) end
-        row.detail=label(row.container,"",8,19,336)
+        row.detail=label(row.container,"",40,19,268)
         color(row.detail,"muted")
         if row.detail.SetMaxLines then row.detail:SetMaxLines(1) end
+        row.select=CreateFrame("CheckButton",nil,row.container,"UICheckButtonTemplate")
+        place(row.select,row.container,318,3,28,28)
+        row.select:SetScript("OnClick",function() if row.selectionKey then engine:ToggleSelection(row.selectionKey) end end)
         row.input=edit(row.container,265,3,77,28)
         row.input:SetNumeric(true); row.input:SetMaxLetters(5);row.input:SetJustifyH("CENTER")
         row.input:SetScript("OnTextChanged",function(self)
@@ -490,7 +531,13 @@ local function createUI()
         row.container:SetScript("OnEnter",function(self)
             if GameTooltip and row.tooltip then
                 GameTooltip:SetOwner(self,"ANCHOR_RIGHT")
-                GameTooltip:SetText(row.name:GetText(),1,1,1)
+                local added=false
+                if row.itemID and type(GameTooltip.SetItemByID)=="function" then
+                    added=pcall(GameTooltip.SetItemByID,GameTooltip,row.itemID)
+                elseif row.itemID and type(GameTooltip.SetHyperlink)=="function" then
+                    added=pcall(GameTooltip.SetHyperlink,GameTooltip,"item:"..row.itemID)
+                end
+                if not added then GameTooltip:SetText(row.name:GetText(),1,1,1) end
                 GameTooltip:AddLine(row.tooltip,0.8,0.85,0.85,true)
                 GameTooltip:Show()
             end
@@ -519,15 +566,21 @@ local function createUI()
         local modes={auto="arrows",arrows="bullets",bullets="auto"}
         draft.ammo=modes[draft.ammo] or "auto"; changed(); refresh()
     end)
-    frame.capTitle=label(frame,"Visit limit (gold)",13,348,130)
-    frame.capInput=edit(frame,138,340,70,29); frame.capInput:SetMaxLetters(10)
+    frame.capTitle=label(frame,"Limit (g)",13,348,62)
+    frame.capInput=edit(frame,65,340,60,29); frame.capInput:SetMaxLetters(10)
     frame.capInput:SetScript("OnTextChanged",function(self)
         if not updating and draft and mode=="settings" and not engine.running then
             draft.cap=self:GetText(); changed()
         end
     end)
     frame.capInput:SetScript("OnEnterPressed",function(self) self:ClearFocus(); saveDraft() end)
-    frame.auto=button(frame,"Auto: OFF",218,340,144,29)
+    frame.reserveTitle=label(frame,"Reserve (g)",130,348,75)
+    frame.reserveInput=edit(frame,207,340,64,29);frame.reserveInput:SetMaxLetters(10)
+    frame.reserveInput:SetScript("OnTextChanged",function(self)
+        if not updating and draft and mode=="settings" and not engine.running then draft.reserve=self:GetText();changed() end
+    end)
+    frame.reserveInput:SetScript("OnEnterPressed",function(self) self:ClearFocus();saveDraft() end)
+    frame.auto=button(frame,"Auto: OFF",276,340,86,29)
     frame.auto:SetScript("OnClick",function()
         if engine.running then return end
         draft.auto=not draft.auto;changed();refresh()
@@ -710,15 +763,24 @@ local function draftRows()
     table.sort(fresh)
     for _,id in ipairs(fresh) do
         local m=api.Item(id)
-        rows[#rows+1]={key="c"..id,name=m and m.name or "Item #"..id,detail="Custom item · 0 removes it",value=5}
+        rows[#rows+1]={key="c"..id,name=m and m.name or "Item #"..id,detail="Custom item · 0 removes it",value=5,id=id}
     end
     return rows
+end
+local function vendorTip(item)
+    local v=item.vendor
+    if not v then return "" end
+    local suffix=v.zone and (" / "..v.zone) or ""
+    if v.x and v.y then suffix=suffix..string.format(" (%.1f, %.1f)",v.x/10,v.y/10) end
+    local different=item.vendorID and item.id~=item.vendorID and (" for item #"..item.vendorID) or ""
+    return "\nLast observed vendor"..different..": "..v.name..suffix.." (availability not guaranteed)."
 end
 refresh=function()
     if not frame or not engine or not frame:IsShown() then return end
     local settings=mode=="settings"
     local shopping=mode=="shopping"
     local rows
+    local advisory=settings and engine:StockRows(true) or nil
     if settings then
         if not draft then newDraft() end
         rows=draftRows()
@@ -737,9 +799,9 @@ refresh=function()
         if not msg then
             msg=#rows==0 and "No active targets. Open Targets to choose supplies."
                 or #raw.actions==0 and "Nothing to buy here. Review item status or your targets."
-                or "Ready to restock. Review the list before buying."
+                or "Tick items to buy this visit. Review selected total."
         end
-        frame.info:SetText((profile.auto and "|cff"..colors.onHex.."Auto ON|r" or "|cff"..colors.offHex.."Auto OFF|r").." · "..profile.activeProfile.." · Limit "..money(profile.cap).."\n"..msg)
+        frame.info:SetText((profile.auto and "|cff"..colors.onHex.."Auto ON|r" or "|cff"..colors.offHex.."Auto OFF|r").." · "..profile.activeProfile.." · Limit "..money(profile.cap).." / Reserve "..money(profile.reserve or 0).."\n"..msg)
     end
     local pages=math.max(1,math.ceil(#rows/ROWS))
     page=math.max(1,math.min(page,pages))
@@ -752,7 +814,8 @@ refresh=function()
     for _,v in ipairs({
         {frame.prev,12,307},{frame.next,42,307},{frame.page,80,313},
         {frame.total,13,344},{frame.buy,12,374},{frame.rescan,198,374},{frame.stop,282,374},
-        {frame.ammo,218,307},{frame.capTitle,13,348},{frame.capInput,138,340},{frame.auto,218,340},
+        {frame.ammo,218,307},{frame.capTitle,13,348},{frame.capInput,65,340},{frame.auto,276,340},
+        {frame.reserveTitle,130,348},{frame.reserveInput,207,340},
         {frame.customHint,13,380},{frame.custom,12,399},{frame.customAdd,259,399},{frame.vendor,260,370},
         {frame.theme,12,437},{frame.dock,202,437},
         {frame.profile,12,475},{frame.warningTitle,169,484},{frame.warningInput,298,475},
@@ -769,32 +832,49 @@ refresh=function()
         local nextKey=settings and item and item.key or nil
         if row.key~=nextKey and row.input:HasFocus() then row.input:ClearFocus() end
         row.key=nextKey
+        row.selectionKey=item and not settings and not shopping and item.selectable and item.key or nil
+        row.select:SetShown(row.selectionKey~=nil)
+        row.select:SetEnabled(row.selectionKey~=nil and not engine.running and not (EasyVendorSuite and EasyVendorSuite.active))
+        row.select:SetChecked(item and item.selected==true or false)
+        row.itemID=nil;row.tooltip=nil
         row.container:SetShown(item~=nil)
         row.input:SetShown(item~=nil and settings)
         if item then
+            local stock=advisory and advisory[item.key]
+            local actual=item.id or stock and stock.id
+            local fallback=familyIcon[item.key]
+            if item.key=="ammo" and ((draft and draft.ammo=="bullets") or profile.ammoMode=="bullets") then fallback=2516 end
+            row.itemID=actual
+            row.icon:SetTexture(api.Icon(actual or fallback) or "Interface\\Icons\\INV_Misc_QuestionMark")
             if settings then
-                row.name:SetWidth(250);row.name:SetText(item.name)
-                row.detail:SetWidth(250);row.detail:SetText(item.detail);color(row.detail,"muted")
-                row.tooltip=item.detail.." · Set a quantity to keep in your bags."
+                row.name:SetWidth(216);row.name:SetText(item.name)
+                local current=stock and stock.count or (item.id and engine:Count(item.id))
+                local target=int(tonumber(draft.quantities[item.key] or item.value),0,C.maxTarget)
+                row.detail:SetWidth(216);row.detail:SetText("Have "..(current~=nil and current or "?").." / "..(target or "?").."  |  "..item.detail)
+                color(row.detail,target and target>0 and current~=nil and (current>=target and "good" or "amber") or "muted")
+                row.tooltip=item.detail.." · Set a quantity to keep in your bags."..(stock and vendorTip(stock) or "")
                 if not row.input:HasFocus() then row.input:SetText(draft.quantities[item.key] or tostring(item.value)) end
                 row.input:SetEnabled(not engine.running)
             else
-                row.name:SetWidth(334);row.detail:SetWidth(334)
+                row.name:SetWidth(row.selectionKey and 270 or 302);row.detail:SetWidth(row.selectionKey and 270 or 302)
                 local name=item.name and (item.label==item.name and item.name or item.label.." · "..item.name) or item.label
                 row.name:SetText(name)
                 local stock=(item.count==nil and "?" or item.count).." / "..item.target
-                local need=item.count~=nil and math.max(0,item.target-item.count) or "?"
-                local detail=item.units>0 and ("Stock "..stock.." · Need "..need.." · Buy +"..item.units.." · "..money(item.cost))
-                    or ("Have "..stock.." · "..(item.status or "Not available here"))
-                row.detail:SetText(detail);color(row.detail,item.units>0 and "teal" or "muted")
-                row.tooltip=detail.." · "..(item.status or "")
+                local detail=item.units>0 and ("Have "..stock.."  |  +"..item.units.."  |  "..money(item.cost))
+                    or ("Have "..stock.."  |  "..(item.status or "Not available here"))
+                if item.units>0 and item.status and item.status:find("^Partial") then detail=detail.."  |  Partial" end
+                if shopping and item.vendor then detail=detail.." · "..item.vendor.name end
+                row.detail:SetText(detail);color(row.detail,item.count~=nil and (item.count>=item.target and "good" or "amber") or "muted")
+                row.tooltip=detail.." | "..(item.status or "")..vendorTip(item)
             end
         end
     end
     frame.total:SetShown(not settings); for _,w in ipairs({frame.buy,frame.rescan,frame.stop}) do w:SetShown(not settings and not shopping) end
-    for _,w in ipairs({frame.capTitle,frame.capInput,frame.auto,frame.ammo,frame.customHint,frame.custom,frame.customAdd,frame.vendor,frame.copyProfile,frame.pasteProfile,frame.theme,frame.dock,frame.profile,frame.warningTitle,frame.warningInput,frame.settingsStatus,frame.save,frame.discard}) do w:SetShown(settings) end
+    for _,w in ipairs({frame.capTitle,frame.capInput,frame.reserveTitle,frame.reserveInput,frame.auto,frame.ammo,frame.customHint,frame.custom,frame.customAdd,frame.vendor,frame.copyProfile,frame.pasteProfile,frame.theme,frame.dock,frame.profile,frame.warningTitle,frame.warningInput,frame.settingsStatus,frame.save,frame.discard}) do w:SetShown(settings) end
     if settings then
         if not frame.capInput:HasFocus() then frame.capInput:SetText(draft.cap) end
+        if not frame.reserveInput:HasFocus() then frame.reserveInput:SetText(draft.reserve) end
+        frame.reserveInput:SetEnabled(not engine.running)
         frame.auto:SetText("Auto: "..(draft.auto and "ON" or "OFF"))
         frame.auto.active=draft.auto;frame.auto:paint()
         frame.ammo:SetText("Ammo: "..draft.ammo)
@@ -811,8 +891,8 @@ refresh=function()
     elseif shopping then
         frame.total:SetText("Session: "..engine.sessionUnits.." items / "..money(engine.sessionCost))
     else
-        frame.total:SetText("Total "..money(shownPlan.total).."  ·  Visit spent "..money(engine.reserved))
-        frame.buy:SetText(#shownPlan.actions>0 and "Buy all "..#shownPlan.actions.." listed" or "Nothing to buy")
+        frame.total:SetText("Selected "..money(shownPlan.total).."  ·  Visit spent "..money(engine.reserved))
+        frame.buy:SetText(#shownPlan.actions>0 and "Buy selected ("..#shownPlan.actions..")" or "Nothing to buy")
         frame.buy:SetEnabled(not engine.running and not (EasyVendorSuite and EasyVendorSuite.active) and #shownPlan.actions>0)
         frame.stop:SetEnabled(engine.running)
     end
@@ -970,7 +1050,7 @@ events:SetScript("OnEvent",function(_,event,arg)
         refresh()
     elseif engine and (event=="BAG_UPDATE_DELAYED" or event=="PLAYER_ENTERING_WORLD" or event=="PLAYER_LEVEL_UP" or event=="GET_ITEM_INFO_RECEIVED") then
         checkStock()
-        if engine.open then refresh() end
+        refresh()
     elseif engine and engine.open and (event=="MERCHANT_UPDATE" or event=="BAG_UPDATE_DELAYED" or
         event=="PLAYER_MONEY" or event=="GET_ITEM_INFO_RECEIVED") then refresh()
     end
