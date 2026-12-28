@@ -1,6 +1,6 @@
 # EasyRestock
 
-Lightweight, standalone vendor restocking for **World of Warcraft: Forever** (1.60.1, interface 16001). Version 0.3.0 is a beta release. No dependency on another addon.
+Lightweight, standalone vendor restocking for **World of Warcraft: Forever** (1.60.1, interface 16001). Version 1.0.0 is the first stable release. No dependency on another addon.
 
 ## Getting started
 
@@ -47,7 +47,7 @@ Implementation API references are the Blizzard-generated client API declarations
 
 GNU General Public License v3.0; see [LICENSE](LICENSE). Project artwork is kept outside the runtime package.
 
-CurseForge: [EasyRestock](https://www.curseforge.com/wow/addons/easyrestock). Releases are available on [GitHub](https://github.com/Somora/EasyRestock/releases). Beta builds may require CurseForge moderation before appearing in the client.
+CurseForge: [EasyRestock](https://www.curseforge.com/wow/addons/easyrestock). Releases are available on [GitHub](https://github.com/Somora/EasyRestock/releases). New builds may require CurseForge moderation before appearing in the client.
 
 ### Shopping list, vendor picker and account clipboard
 

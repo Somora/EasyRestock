@@ -2,7 +2,7 @@
 ## Title: EasyRestock
 ## Notes: Simple, safety-first vendor restocking for World of Warcraft: Forever.
 ## Author: Somora
-## Version: 0.3.0
+## Version: 1.0.0
 ## SavedVariables: EasyRestockSharedDB
 ## SavedVariablesPerCharacter: EasyRestockDB
 ## IconTexture: Interface\Icons\INV_Misc_Bag_10

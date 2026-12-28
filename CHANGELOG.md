@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — stable candidate
+## 1.0.0 - stable
 
 - Per-visit item selection and selected purchase preview.
 - Optional persistent gold reserve, verified before each purchase, with precise skip and partial-fill reasons.
