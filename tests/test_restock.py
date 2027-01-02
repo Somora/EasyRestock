@@ -402,6 +402,10 @@ function methods:SetBackdrop(value) self.backdrop=value end
 function methods:SetBackdropColor(...) self.backdropRGBA={...} end
 function methods:SetBackdropBorderColor(...) self.backdropBorderRGBA={...} end
 function methods:SetTextColor(...) self.textRGBA={...} end
+function methods:SetFrameStrata(v) self.strata=v end
+function methods:GetFrameStrata() return rawget(self,"strata") or "MEDIUM" end
+function methods:SetFrameLevel(v) self.level=v end
+function methods:GetFrameLevel() return rawget(self,"level") or 0 end
 function methods:SetSize(w,h) self.width=w;self.height=h end
 function methods:GetWidth() return self.width end
 function methods:GetHeight() return self.height end
@@ -490,6 +494,21 @@ function Mock.drain() local n=0;while #timers>0 do n=n+1;assert(n<100);table.rem
 '''
 
 class AddonEntryTests(unittest.TestCase):
+    def test_restock_and_picker_stay_below_standard_windows(self):
+        self._entry(r'''
+        local ER=...
+        Mock.fire(ER,"ADDON_LOADED","EasyRestock")
+        Mock.fire(ER,"MERCHANT_SHOW");Mock.drain()
+        local f=EasyRestockFrame
+        assert(f:GetFrameStrata()=="LOW")
+        assert(f.vendorPicker:GetFrameStrata()=="LOW")
+        assert(f.vendorPicker:GetFrameLevel()>f:GetFrameLevel())
+        f.settings:Click();f.vendor:Click()
+        assert(f.vendorPicker:IsShown() and f.vendorPicker:GetFrameStrata()=="LOW")
+        Mock.fire(ER,"MERCHANT_CLOSED");Mock.fire(ER,"MERCHANT_SHOW");Mock.drain()
+        assert(f:GetFrameStrata()=="LOW" and not f.vendorPicker:IsShown())
+        ''')
+
     def test_item_icons_selection_reserve_and_vendor_tooltip_entrypoint(self):
         self._entry(r'''
         local ER=...

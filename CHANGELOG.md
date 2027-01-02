@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1
+
+- Keep the restock panel behind standard game windows such as the spellbook, including the vendor item picker.
+
 ## 1.0.0 - stable
 
 - Per-visit item selection and selected purchase preview.

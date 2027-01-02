@@ -461,7 +461,7 @@ end
 local function createUI()
     if frame then return frame end
     frame=CreateFrame("Frame","EasyRestockFrame",UIParent,backdropTemplate())
-    frame:SetSize(WIDTH,405); frame:SetFrameStrata("DIALOG"); frame:SetClampedToScreen(true)
+    frame:SetSize(WIDTH,405); frame:SetFrameStrata("LOW"); frame:SetClampedToScreen(true)
     frame:EnableMouse(true); frame:SetMovable(true)
     applyTheme(profile.theme)
     local background=box(frame,"bg")
@@ -617,7 +617,7 @@ local function createUI()
     end
     frame.vendor=button(frame,"Vendor list",260,370,102,25)
     local picker=CreateFrame("Frame",nil,frame,backdropTemplate())
-    frame.vendorPicker=picker;picker:SetSize(350,248);picker:SetFrameStrata("FULLSCREEN_DIALOG")
+    frame.vendorPicker=picker;picker:SetSize(350,248);picker:SetFrameStrata("LOW");picker:SetFrameLevel(frame:GetFrameLevel()+20)
     picker:SetPoint("TOPLEFT",frame,"TOPLEFT",12,-78);picker:SetClampedToScreen(true);picker:EnableMouse(true)
     addSurface(picker,{box(picker,"bg")},true)
     local pickerTitle=label(picker,"Choose a vendor item (adds draft only)",10,10,330)
